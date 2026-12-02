@@ -102,6 +102,8 @@ enum Button {
     CopyDiagnostics,
     AddActive,
     PickExecutable,
+    PickSoundFile,
+    TestSound,
     RemoveApplication,
     LoadCatalog,
     AddCatalog,
@@ -1200,6 +1202,15 @@ impl Ui {
             }
             Button::AddActive => self.add_active_application(),
             Button::PickExecutable => self.pick_executable(),
+            Button::PickSoundFile => {
+                if let Some(chosen) = w32::pick_sound_file(self.window, "Выберите звуковой файл") {
+                    let _ = self.settings().set("general.sound_file", json!(chosen), true);
+                }
+            }
+            Button::TestSound => {
+                let sound_file = self.settings().get("general.sound_file").map_or_else(String::new, |value| py_str(&value));
+                w32::play_correction_sound(&sound_file);
+            }
             Button::RemoveApplication => self.remove_listed("exclusions.applications", self.controls.borrow().application_list),
             Button::LoadCatalog => self.load_catalog(),
             Button::AddCatalog => self.add_catalog_application(),
@@ -1302,7 +1313,7 @@ impl Ui {
                     // SAFETY: a message posted to this window, which lives as long as the program.
                     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(self.window, WM_APP_HOTKEY_PROBLEM, 0, 0) };
                     None
-                } else if value.is_empty() {
+                } else if value.is_empty() && is_hotkey_setting(&spec.path) {
                     None
                 } else {
                     Some(Value::String(value.to_owned()))
@@ -2334,7 +2345,11 @@ impl Builder<'_> {
     }
 
     fn appearance(&mut self) -> Vec<Node> {
-        vec![self.settings_section("Интеграция с Windows", &system_settings())]
+        let mut children: Vec<Node> = system_settings().into_iter().map(|spec| self.setting(&spec)).collect();
+        let (pick, _) = self.button_cell("Выбрать звук…", Button::PickSoundFile, 0);
+        let (test, _) = self.button_cell("Проверить звук", Button::TestSound, STANDARD_GAP_PIXELS);
+        children.push(flow_row(vec![pick, test], self.px(STANDARD_GAP_PIXELS)));
+        vec![self.section("Интеграция с Windows", children)]
     }
 
     fn exclusions(&mut self) -> Vec<Node> {

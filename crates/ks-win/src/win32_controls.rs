@@ -667,10 +667,9 @@ pub enum MessageKind {
     Question,
 }
 
-/// The open-file dialog for programs: `*.exe` first, then every file. None when the user cancels.
-pub fn pick_executable(owner: HWND, title: &str) -> Option<String> {
+fn pick_file(owner: HWND, title: &str, filter_spec: &str) -> Option<String> {
     let title = wide(title);
-    let mut filter: Vec<u16> = "Приложения Windows\0*.exe\0Все файлы\0*.*\0".encode_utf16().collect();
+    let mut filter: Vec<u16> = filter_spec.encode_utf16().collect();
     filter.push(0);
     let mut buffer = vec![0u16; 1024];
     // SAFETY: OPENFILENAMEW is plain data; the buffers and strings live through the call.
@@ -689,6 +688,39 @@ pub fn pick_executable(owner: HWND, title: &str) -> Option<String> {
     }
     let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
     Some(String::from_utf16_lossy(&buffer[..end]))
+}
+
+/// The open-file dialog for programs: `*.exe` first, then every file. None when the user cancels.
+pub fn pick_executable(owner: HWND, title: &str) -> Option<String> {
+    pick_file(owner, title, "Приложения Windows\0*.exe\0Все файлы\0*.*\0")
+}
+
+/// The open-file dialog for custom correction sounds (`*.wav`). None when the user cancels.
+pub fn pick_sound_file(owner: HWND, title: &str) -> Option<String> {
+    pick_file(owner, title, "Звуковые файлы WAV\0*.wav\0Все файлы\0*.*\0")
+}
+
+/// Plays a custom WAV file asynchronously, or falls back to the system alert beep when empty or unplayable.
+pub fn play_correction_sound(sound_file: &str) {
+    let trimmed = sound_file.trim();
+    if !trimmed.is_empty() {
+        let path = wide(trimmed);
+        // SAFETY: `path` is NUL-terminated; `SND_FILENAME | SND_ASYNC | SND_NODEFAULT` plays asynchronously without fallback beep.
+        let played = unsafe {
+            windows_sys::Win32::Media::Audio::PlaySoundW(
+                path.as_ptr(),
+                null_mut(),
+                windows_sys::Win32::Media::Audio::SND_FILENAME
+                    | windows_sys::Win32::Media::Audio::SND_ASYNC
+                    | windows_sys::Win32::Media::Audio::SND_NODEFAULT,
+            )
+        };
+        if played != 0 {
+            return;
+        }
+    }
+    // SAFETY: plays the system alert sound.
+    unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(MB_OK) };
 }
 
 /// Puts text on the clipboard as Unicode text; false when the clipboard is held by another program.

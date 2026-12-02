@@ -35,7 +35,7 @@ use crate::macos_app::{PERMISSION_GRANTED_MESSAGE, PERMISSION_REQUEST_MESSAGE, S
 use crate::macos_backend::MacBackend;
 use crate::macos_context::MacFieldReader;
 use crate::macos_native::{NativeAccessibility, run_on_main, run_on_main_after};
-use crate::macos_objc::{Id, beep, notify};
+use crate::macos_objc::{Id, notify, play_correction_sound};
 use crate::macos_system::MacAutostartManager;
 use crate::macos_tray_native::StatusItem;
 use crate::macos_update::{self, Bundle, Commands, InstallHost, Installer, SystemCommands, UpdateFiles};
@@ -345,9 +345,13 @@ fn attach_engine(services: &Arc<Services>, wants_caret: Arc<AtomicBool>) {
             let title = if plan.case_fix() { "Регистр исправлен" } else { "Раскладка исправлена" };
             let message = format!("{}  →  {}", plan.original, plan.replacement);
             run_on_main(Box::new(move || {
-                let Some((notifications, sound)) = with_app(|app| {
+                let Some((notifications, sound, sound_file)) = with_app(|app| {
                     let settings = &app.services.settings;
-                    (setting_bool(settings, "general.notifications", true), setting_bool(settings, "general.sound", false))
+                    (
+                        setting_bool(settings, "general.notifications", true),
+                        setting_bool(settings, "general.sound", false),
+                        settings.get("general.sound_file").and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default(),
+                    )
                 }) else {
                     return;
                 };
@@ -356,7 +360,7 @@ fn attach_engine(services: &Arc<Services>, wants_caret: Arc<AtomicBool>) {
                     notify(title, &message);
                 }
                 if sound {
-                    beep();
+                    play_correction_sound(&sound_file);
                 }
             }));
         }));

@@ -507,6 +507,10 @@ fn offers(app: &Rc<gtk_app::App>) {
         }
     }
     gtk_app::beep_on(None);
+    gtk_app::beep_on(gdk::Display::default());
+    gtk_app::set_sound_file("/tmp/test-sound.wav");
+    gtk_app::preview_sound();
+    gtk_app::set_sound_file("");
     // Anchors on no monitor, off each edge.
     for (x, y) in [(10, 10), (-5, 10), (99_999, 10), (10, -5), (10, 99_999)] {
         app.apply_learning_prompt(Some(prompt()), Some(PromptAnchor { x, y, window: Some(5) }));
@@ -944,7 +948,7 @@ fn hints(app: &Rc<gtk_app::App>) {
     };
     let card_with = |control| shown(Place::Settings { page: SettingsPage::System, control }, "hint-of-a-test");
     gtk_app::with_window(|window| {
-        for card in [shown(Place::Caret, "hint-of-a-test"), card_with(None), card_with(Some("nothing.at.all")), card_with(Some("general.sound")), card_with(Some("detection.minimum_length")), card_with(Some("detection.layout_switch_key"))] {
+        for card in [shown(Place::Caret, "hint-of-a-test"), card_with(None), card_with(Some("nothing.at.all")), card_with(Some("general.sound")), card_with(Some("general.sound_file")), card_with(Some("detection.minimum_length")), card_with(Some("detection.layout_switch_key"))] {
             window.show_hint_card("system", &card, &clicked);
             window.remove_hint_card(card.id);
         }

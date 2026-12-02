@@ -3,10 +3,17 @@
 
 #![expect(unsafe_code, reason = "calls into the Linux kernel and system libraries")]
 use ks_cast::To as _;
-use std::ffi::CStr;
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::ptr::null_mut;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use gtk::gio;
+use gtk::prelude::*;
 use ks_config::logsetup::{self, LocalTime};
+
+use crate::sound::{FALLBACK_WAV_FILE_NAME, SoundOutput};
 
 /// The local time, broken down (Python's `time.localtime`).
 fn local_time() -> LocalTime {
@@ -30,7 +37,7 @@ fn local_time() -> LocalTime {
     }
 }
 
-fn field(bytes: &[libc::c_char]) -> String {
+fn field(bytes: &[c_char]) -> String {
     // SAFETY: `uname` fills each field with a NUL-terminated string that fits its array.
     unsafe { CStr::from_ptr(bytes.as_ptr()) }.to_string_lossy().into_owned()
 }
@@ -98,12 +105,12 @@ pub fn signal_waiter() -> impl Fn(Duration) -> bool {
         libc::sigemptyset(&raw mut set);
         libc::sigaddset(&raw mut set, libc::SIGTERM);
         libc::sigaddset(&raw mut set, libc::SIGINT);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const set, std::ptr::null_mut());
+        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const set, null_mut());
     }
     move |timeout| {
         let limit = libc::timespec { tv_sec: timeout.as_secs().to::<libc::time_t>(), tv_nsec: timeout.subsec_nanos().to::<libc::c_long>() };
         // SAFETY: `set` and `limit` are live for the call; a null `siginfo` is allowed.
-        let signal = unsafe { libc::sigtimedwait(&raw const set, std::ptr::null_mut(), &raw const limit) };
+        let signal = unsafe { libc::sigtimedwait(&raw const set, null_mut(), &raw const limit) };
         signal > 0
     }
 }
@@ -113,6 +120,207 @@ pub fn signal_waiter() -> impl Fn(Duration) -> bool {
 pub fn run_headless(no_engine: bool) -> i32 {
     let waiter = signal_waiter();
     crate::linux_app::run_headless_with(&waiter, no_engine)
+}
+
+// ------------------------------------------------------------------------------------------------------ Linux audio
+
+type CaCreate = unsafe extern "C" fn(*mut *mut c_void) -> c_int;
+type CaDestroy = unsafe extern "C" fn(*mut c_void) -> c_int;
+type CaProplistCreate = unsafe extern "C" fn(*mut *mut c_void) -> c_int;
+type CaProplistDestroy = unsafe extern "C" fn(*mut c_void) -> c_int;
+type CaProplistSets = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
+type CaChangePropsFull = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+type CaPlayFull = unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *const c_void, *mut c_void) -> c_int;
+
+struct Canberra {
+    _library: libloading::Library,
+    context: *mut c_void,
+    destroy: CaDestroy,
+    proplist_create: CaProplistCreate,
+    proplist_destroy: CaProplistDestroy,
+    proplist_sets: CaProplistSets,
+    play_full: CaPlayFull,
+}
+
+// SAFETY: `Canberra` lives on the single dedicated sound worker thread and is never shared concurrently.
+unsafe impl Send for Canberra {}
+
+impl Canberra {
+    fn open() -> Option<Canberra> {
+        // SAFETY: `libcanberra.so.0` is the standard Linux desktop event sound library, loaded dynamically at runtime.
+        let library = unsafe { libloading::Library::new("libcanberra.so.0") }.ok()?;
+        // SAFETY: each symbol signature matches `<canberra.h>`.
+        unsafe {
+            let create: CaCreate = *library.get(b"ca_context_create\0").ok()?;
+            let destroy: CaDestroy = *library.get(b"ca_context_destroy\0").ok()?;
+            let proplist_create: CaProplistCreate = *library.get(b"ca_proplist_create\0").ok()?;
+            let proplist_destroy: CaProplistDestroy = *library.get(b"ca_proplist_destroy\0").ok()?;
+            let proplist_sets: CaProplistSets = *library.get(b"ca_proplist_sets\0").ok()?;
+            let change_props_full: CaChangePropsFull = *library.get(b"ca_context_change_props_full\0").ok()?;
+            let play_full: CaPlayFull = *library.get(b"ca_context_play_full\0").ok()?;
+
+            let mut context: *mut c_void = null_mut();
+            if create(&raw mut context) != 0 || context.is_null() {
+                return None;
+            }
+            let mut props: *mut c_void = null_mut();
+            if proplist_create(&raw mut props) == 0 && !props.is_null() {
+                let _ = proplist_sets(props, c"application.id".as_ptr(), c"io.github.olegius88.KeySwitch".as_ptr());
+                let _ = proplist_sets(props, c"application.name".as_ptr(), c"KeySwitch".as_ptr());
+                let _ = change_props_full(context, props);
+                let _ = proplist_destroy(props);
+            }
+            Some(Canberra { _library: library, context, destroy, proplist_create, proplist_destroy, proplist_sets, play_full })
+        }
+    }
+
+    fn play_props(&self, pairs: &[(&CStr, &CStr)]) -> bool {
+        let mut props: *mut c_void = null_mut();
+        // SAFETY: `self.context` is live until `Drop`, and all C strings outlive the proplist calls.
+        unsafe {
+            if (self.proplist_create)(&raw mut props) != 0 || props.is_null() {
+                return false;
+            }
+            for (key, value) in pairs {
+                let _ = (self.proplist_sets)(props, key.as_ptr(), value.as_ptr());
+            }
+            let status = (self.play_full)(self.context, 0, props, std::ptr::null(), null_mut());
+            let _ = (self.proplist_destroy)(props);
+            status == 0
+        }
+    }
+}
+
+impl Drop for Canberra {
+    fn drop(&mut self) {
+        if !self.context.is_null() {
+            // SAFETY: `self.context` was created by `ca_context_create` and is destroyed once.
+            unsafe { (self.destroy)(self.context) };
+            self.context = null_mut();
+        }
+    }
+}
+
+fn run_audio_command(program: &str, args: &[&std::ffi::OsStr]) -> bool {
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Real Linux audio playback: `libcanberra` + PipeWire (`pw-play`) + PulseAudio (`paplay`) + ALSA (`aplay`) + GTK bell.
+pub struct NativeSoundOutput {
+    canberra: Option<Canberra>,
+    canberra_probed: bool,
+    fallback_wav: Option<PathBuf>,
+}
+
+impl NativeSoundOutput {
+    #[must_use]
+    pub fn new() -> NativeSoundOutput {
+        NativeSoundOutput { canberra: None, canberra_probed: false, fallback_wav: None }
+    }
+
+    fn canberra(&mut self) -> Option<&Canberra> {
+        if !self.canberra_probed {
+            self.canberra_probed = true;
+            self.canberra = Canberra::open();
+        }
+        self.canberra.as_ref()
+    }
+}
+
+impl Default for NativeSoundOutput {
+    fn default() -> NativeSoundOutput {
+        Self::new()
+    }
+}
+
+impl SoundOutput for NativeSoundOutput {
+    fn play_event(&mut self, event_id: &str) -> bool {
+        if std::env::var_os("KS_E2E").is_some() {
+            return true;
+        }
+        let Ok(event) = CString::new(event_id) else {
+            return false;
+        };
+        let Some(canberra) = self.canberra() else {
+            return false;
+        };
+        canberra.play_props(&[(c"event.id", &event), (c"media.role", c"event")])
+    }
+
+    fn play_file(&mut self, path: &Path) -> bool {
+        if std::env::var_os("KS_E2E").is_some() {
+            return true;
+        }
+        let os_path = path.as_os_str();
+        if run_audio_command("pw-play", &[os_path]) || run_audio_command("paplay", &[os_path]) {
+            return true;
+        }
+        if let Some(text) = path.to_str()
+            && let Ok(filename) = CString::new(text)
+            && let Some(canberra) = self.canberra()
+            && canberra.play_props(&[(c"media.filename", &filename), (c"media.role", c"event")])
+        {
+            return true;
+        }
+        run_audio_command("aplay", &[std::ffi::OsStr::new("-q"), os_path])
+    }
+
+    fn file_exists(&self, path: &Path) -> bool {
+        path.is_file()
+    }
+
+    fn ensure_fallback_wav(&mut self, bytes: &[u8]) -> Option<PathBuf> {
+        if let Some(existing) = &self.fallback_wav
+            && existing.is_file()
+        {
+            return Some(existing.clone());
+        }
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let path = dir.join(FALLBACK_WAV_FILE_NAME);
+        let needs_write = std::fs::metadata(&path).map_or(true, |meta| meta.len() != bytes.len().to::<u64>());
+        if needs_write && std::fs::write(&path, bytes).is_err() {
+            return None;
+        }
+        self.fallback_wav = Some(path.clone());
+        Some(path)
+    }
+
+    fn beep(&mut self) {
+        if std::env::var_os("KS_E2E").is_some() {
+            return;
+        }
+        gtk::glib::idle_add_once(|| crate::gtk_app::beep_on(gtk::gdk::Display::default()));
+    }
+}
+
+/// Opens a native GTK 4 audio file chooser for `general.sound_file` and hands the selected path to `on_chosen`.
+pub fn choose_sound_file(parent: &adw::ApplicationWindow, on_chosen: fn(&str)) {
+    if std::env::var_os("KS_E2E").is_some() {
+        return;
+    }
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Звуковые файлы"));
+    for pattern in ["*.wav", "*.oga", "*.ogg", "*.mp3", "*.flac", "*.opus"] {
+        filter.add_pattern(pattern);
+    }
+    filter.add_mime_type("audio/*");
+    let filters = gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&filter);
+    let dialog = gtk::FileDialog::builder().title("Выберите звуковой файл").filters(&filters).default_filter(&filter).build();
+    dialog.open(Some(parent), gio::Cancellable::NONE, move |result| {
+        if let Ok(file) = result
+            && let Some(path) = file.path()
+            && let Some(text) = path.to_str()
+        {
+            on_chosen(text);
+        }
+    });
 }
 
 #[cfg(test)]

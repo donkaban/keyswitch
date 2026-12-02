@@ -152,6 +152,7 @@ enum Control {
     Switch(adw::SwitchRow),
     Spin(adw::SpinRow),
     Combo(adw::ComboRow),
+    SoundFile { row: adw::ActionRow, clear: gtk::Button },
 }
 
 impl Control {
@@ -160,6 +161,7 @@ impl Control {
             Control::Switch(row) => row.clone().upcast(),
             Control::Spin(row) => row.clone().upcast(),
             Control::Combo(row) => row.clone().upcast(),
+            Control::SoundFile { row, .. } => row.clone().upcast(),
         }
     }
 }
@@ -672,6 +674,11 @@ impl MainWindow {
                         row.set_selected(selected);
                     }
                 }
+                Control::SoundFile { row, clear } => {
+                    let current = value.as_str().unwrap_or("");
+                    row.set_subtitle(&crate::sound::sound_file_label(current));
+                    clear.set_sensitive(!current.trim().is_empty());
+                }
                 Control::Switch(_) | Control::Combo(_) => {}
             }
         }
@@ -991,6 +998,10 @@ impl MainWindow {
             gtk_app::clear_rules,
             true,
         );
+    }
+
+    pub fn choose_sound_file(&self) {
+        crate::platform::choose_sound_file(&self.window, gtk_app::set_sound_file);
     }
 
     pub fn confirm_reset(&self) {
@@ -1658,7 +1669,32 @@ impl Builder<'_> {
 
         let feedback = group("Обратная связь");
         feedback.add(&self.switch_row("general.notifications", "Уведомлять об исправлении", "Показывать исходное и исправленное слово"));
-        feedback.add(&self.switch_row("general.sound", "Звуковой сигнал", "Короткий системный сигнал после замены"));
+        feedback.add(&self.switch_row("general.sound", "Звуковой сигнал", "Короткий звуковой сигнал после замены"));
+        let current_sound = self
+            .services
+            .settings
+            .get("general.sound_file")
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let sound_row = action_row("Звуковой файл", &crate::sound::sound_file_label(&current_sound));
+        let test_sound = button("Проверить");
+        test_sound.connect_clicked(|_| gtk_app::preview_sound());
+        let pick_sound = button("Выбрать…");
+        let clear_sound = button("Сбросить");
+        clear_sound.set_sensitive(!current_sound.trim().is_empty());
+        clear_sound.connect_clicked(|_| gtk_app::set_sound_file(""));
+        pick_sound.connect_clicked(|_| gtk_app::with_window(MainWindow::choose_sound_file));
+        let sound_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        sound_actions.set_valign(gtk::Align::Center);
+        sound_actions.append(&test_sound);
+        sound_actions.append(&pick_sound);
+        sound_actions.append(&clear_sound);
+        sound_row.add_suffix(&sound_actions);
+        self.controls.borrow_mut().insert(
+            "general.sound_file".to_owned(),
+            Control::SoundFile { row: sound_row.clone(), clear: clear_sound },
+        );
+        feedback.add(&sound_row);
         feedback.add(&self.switch_row(HINTS_SETTING, HINTS_SETTING_TITLE, HINTS_SETTING_DESCRIPTION));
         feedback.add(&self.switch_row("general.keep_history", "Сохранять историю исправлений", "Только пары слов; полный ввод никогда не сохраняется"));
         page.append(&feedback);

@@ -26,6 +26,7 @@ pub mod wayland_backend;
 pub mod wayland_native;
 pub mod linux_app;
 pub mod platform;
+pub mod sound;
 pub mod gtk_model;
 pub mod tray;
 pub mod desktop_backend;

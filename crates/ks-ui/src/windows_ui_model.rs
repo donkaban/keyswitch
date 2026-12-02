@@ -468,7 +468,13 @@ pub fn system_settings() -> Vec<SettingSpec> {
             &[("system", "Системная"), ("light", "Светлая"), ("dark", "Тёмная")],
         ),
         spec("general.notifications", "Уведомления об исправлениях", "Показывать исходное и исправленное слово.", Bool),
-        spec("general.sound", "Звук исправления", "Воспроизводить системный сигнал после замены.", Bool),
+        spec("general.sound", "Звук исправления", "Воспроизводить звуковой сигнал после замены.", Bool),
+        spec(
+            "general.sound_file",
+            "Звуковой файл",
+            "Путь к звуковому файлу для сигнала исправления. Пустое поле — системный звук.",
+            Text,
+        ),
         spec(HINTS_SETTING, HINTS_SETTING_TITLE, &format!("{HINTS_SETTING_DESCRIPTION}."), Bool),
         spec("general.keep_history", "Сохранять историю", "Записывать локально только пары исправленных слов.", Bool),
         number(
@@ -1079,7 +1085,7 @@ mod tests {
                 count += 1;
             }
         }
-        assert_eq!(count, 18 + 1 + 6 + 10 + 11 + 2 + 1 + 1 + 1);
+        assert_eq!(count, 18 + 1 + 6 + 10 + 12 + 2 + 1 + 1 + 1);
     }
 
     #[test]

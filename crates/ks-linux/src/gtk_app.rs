@@ -71,6 +71,7 @@ pub struct App {
     /// The switch of the autostart row being put back after a failed change.
     pub reverting_autostart: Cell<bool>,
     pub hints: Rc<HintDriver>,
+    sound: crate::sound::SoundPlayer,
 }
 
 fn app() -> Option<Rc<App>> {
@@ -383,6 +384,7 @@ fn startup(application: &adw::Application, hidden: bool, no_engine: bool) {
         last_update_notification: RefCell::new(String::new()),
         reverting_autostart: Cell::new(false),
         hints,
+        sound: crate::sound::SoundPlayer::new(Box::new(crate::platform::NativeSoundOutput::new())),
     });
     APP.with(|slot| *slot.borrow_mut() = Some(this.clone()));
 
@@ -469,6 +471,7 @@ fn shutdown() {
             editor.destroy();
         }
         app.drop_window();
+        app.sound.close();
         app.hold.borrow_mut().take();
     });
     APP.with(|slot| slot.borrow_mut().take());
@@ -479,6 +482,18 @@ pub fn beep_on(display: Option<gdk::Display>) {
     if let Some(display) = display {
         display.beep();
     }
+}
+
+/// Plays the configured correction sound immediately (for testing from settings).
+pub fn preview_sound() {
+    with_app(|app| app.play_sound());
+}
+
+/// Stores the path of a custom correction sound file (empty string restores the default sound).
+pub fn set_sound_file(path: &str) {
+    with_app(|app| {
+        let _ = app.settings().set("general.sound_file", json!(path), true);
+    });
 }
 
 /// The check that comes round by itself.
@@ -754,6 +769,11 @@ impl App {
         self.application.send_notification(None, &notification);
     }
 
+    pub fn play_sound(&self) {
+        let path = json_text(self.settings().get("general.sound_file"), "");
+        self.sound.play(&path);
+    }
+
     pub fn announce_correction(&self, case_fix: bool, original: &str, replacement: &str) {
         if self.flag("general.notifications", true) {
             let notification = gio::Notification::new(if case_fix { "Регистр исправлен" } else { "Раскладка исправлена" });
@@ -762,7 +782,7 @@ impl App {
             self.application.send_notification(None, &notification);
         }
         if self.flag("general.sound", false) {
-            beep_on(gdk::Display::default());
+            self.play_sound();
         }
         if let Some(window) = self.window.borrow().as_ref()
             && window.window.is_visible()

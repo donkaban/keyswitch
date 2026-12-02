@@ -447,8 +447,10 @@ impl Ui {
                             let _: () = msg_send![control, setStringValue: string(&control_text(&spec, settings.get(&spec.path).as_ref()))];
                             alert_later(hotkey_problem_text(&spec.path, &problem));
                             None
+                        } else if text.trim().is_empty() && is_hotkey_setting(&spec.path) {
+                            None
                         } else {
-                            (!text.trim().is_empty()).then(|| json!(text))
+                            Some(json!(text.trim()))
                         }
                     }
                 }

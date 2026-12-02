@@ -58,6 +58,45 @@ pub fn beep() {
     unsafe { NSBeep() };
 }
 
+/// Plays a custom sound file through `NSSound` (kept alive until the next playback), falling back to `NSBeep`.
+pub fn play_correction_sound(path: &str) {
+    let trimmed = path.trim();
+    if !trimmed.is_empty() && play_sound_file(trimmed) {
+        return;
+    }
+    beep();
+}
+
+fn play_sound_file(path: &str) -> bool {
+    use std::cell::Cell;
+    thread_local! {
+        static ACTIVE_SOUND: Cell<Id> = const { Cell::new(std::ptr::null_mut()) };
+    }
+    objc2::rc::autoreleasepool(|_| {
+        // SAFETY: called on the main thread; the previous `NSSound` (if any) is stopped and released before replacing it.
+        unsafe {
+            let allocated: Id = msg_send![class!(NSSound), alloc];
+            let sound: Id = msg_send![allocated, initWithContentsOfFile: string(path), byReference: true];
+            if sound.is_null() {
+                return false;
+            }
+            let started: bool = msg_send![sound, play];
+            if !started {
+                let _: () = msg_send![sound, release];
+                return false;
+            }
+            ACTIVE_SOUND.with(|slot| {
+                let previous = slot.replace(sound);
+                if !previous.is_null() {
+                    let _: () = msg_send![previous, stop];
+                    let _: () = msg_send![previous, release];
+                }
+            });
+            true
+        }
+    })
+}
+
 /// The global `AppleInterfaceStyle` default: `Dark` in the dark appearance, empty when it is not set.
 #[must_use]
 pub fn interface_style() -> String {
