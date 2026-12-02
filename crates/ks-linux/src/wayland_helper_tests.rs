@@ -42,10 +42,13 @@ struct OsState {
     keys_down: HashMap<i32, HashSet<u32>>,
     now: f64,
     writes: Vec<(u32, u32, i32)>,
+    pointer_writes: Vec<(u32, u32, i32)>,
     write_calls: Vec<usize>,
     sleeps: Vec<f64>,
     destroyed: bool,
+    pointer_destroyed: bool,
     fail_create: bool,
+    fail_create_pointer: bool,
     polls: VecDeque<Vec<(i32, i16)>>,
     inotify: Vec<String>,
     failing_reads: HashSet<i32>,
@@ -87,14 +90,29 @@ impl HelperOs for FakeOs {
         }
         Ok(3)
     }
-    fn destroy_uinput(&mut self, _fd: i32) -> io::Result<()> {
-        self.st().destroyed = true;
+    fn create_pointer_uinput(&mut self) -> io::Result<i32> {
+        if self.st().fail_create_pointer {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "[Errno 13] Permission denied: '/dev/uinput'"));
+        }
+        Ok(5)
+    }
+    fn destroy_uinput(&mut self, fd: i32) -> io::Result<()> {
+        let mut state = self.st();
+        if fd == 5 {
+            state.pointer_destroyed = true;
+        } else {
+            state.destroyed = true;
+        }
         Ok(())
     }
-    fn write_uinput(&mut self, _fd: i32, events: &[(u32, u32, i32)]) -> io::Result<()> {
+    fn write_uinput(&mut self, fd: i32, events: &[(u32, u32, i32)]) -> io::Result<()> {
         let mut state = self.st();
-        state.writes.extend_from_slice(events);
-        state.write_calls.push(events.len());
+        if fd == 5 {
+            state.pointer_writes.extend_from_slice(events);
+        } else {
+            state.writes.extend_from_slice(events);
+            state.write_calls.push(events.len());
+        }
         Ok(())
     }
     fn read_uinput_leds(&mut self, _fd: i32) -> io::Result<Vec<(u32, i32)>> {
@@ -1304,4 +1322,152 @@ fn a_client_with_nowhere_to_answer_and_nobody_to_tell_ends_its_threads() {
     // Closed already: a read ends at once, and a message after the close has nobody to go to.
     client.shared.read_loop();
     assert!(client.shared.route_incoming(HELPER_MSG_POINTER, vec![0; 4]).is_ok());
+}
+
+fn bits_from_hex_words(raw: &str) -> HashSet<u32> {
+    let words: Vec<u64> = raw.split_whitespace().map(|word| u64::from_str_radix(word, 16).unwrap()).collect();
+    let mut result = HashSet::new();
+    for (index, &word) in words.iter().rev().enumerate() {
+        let base = u32::try_from(index * 64).unwrap();
+        for bit in 0..64u32 {
+            if (word >> bit) & 1 != 0 {
+                result.insert(base + bit);
+            }
+        }
+    }
+    result
+}
+
+fn mx_keys_info(path: &str) -> InputDeviceInfo {
+    InputDeviceInfo {
+        path: path.to_owned(),
+        name: "Logitech MX Keys".to_owned(),
+        phys: "usb-0000:00:14.0-2/input2:1".to_owned(),
+        bustype: 0x0003,
+        vendor: 0x046d,
+        product: 0x408a,
+        ev_bits: bits_from_hex_words("12001f"),
+        key_bits: bits_from_hex_words(
+            "3f00733fff 0 0 483ffff17aff32d bfd4444600000000 ffff0001 130ff38b17d007 ffff7bfad941dfff ffbeffdfffefffff fffffffffffffffe",
+        ),
+        rel_bits: bits_from_hex_words("1943"),
+        abs_bits: bits_from_hex_words("100000000"),
+    }
+}
+
+#[test]
+fn hybrid_keyboard_with_pointer_capabilities_is_classified_as_hybrid() {
+    let mx_keys = mx_keys_info("/dev/input/event7");
+    assert_eq!(classify_input_device(&mx_keys), DeviceRole::Hybrid);
+    assert!(DeviceRole::Keyboard.is_keyboard());
+    assert!(DeviceRole::Hybrid.is_keyboard());
+    assert!(!DeviceRole::Pointer.is_keyboard());
+    assert!(!DeviceRole::Ignore.is_keyboard());
+
+    // A keyboard with relative axes but no mouse buttons stays a plain keyboard.
+    let mut rel_only_kbd = keyboard_info("/dev/input/event8");
+    rel_only_kbd.ev_bits.insert(EV_REL);
+    rel_only_kbd.rel_bits.extend([EVDEV_REL_X, EVDEV_REL_Y]);
+    assert_eq!(classify_input_device(&rel_only_kbd), DeviceRole::Keyboard);
+
+    // Our own virtual pointer device is ignored.
+    let mut own_pointer = pointer_info("/dev/input/event9");
+    (own_pointer.vendor, own_pointer.product) = (WAYLAND_UINPUT_VENDOR_ID, WAYLAND_UINPUT_PRODUCT_ID);
+    assert_eq!(classify_input_device(&own_pointer), DeviceRole::Ignore);
+}
+
+#[test]
+fn hybrid_device_forwards_keys_and_preserves_pointer_motion_clicks_and_wheels() {
+    let rig = Rig::new(vec![mx_keys_info("/dev/input/event7"), mx_keys_info("/dev/input/event8")]);
+    let mut helper = rig.helper();
+    helper.start_up().unwrap();
+    let _ = rig.channel.sent();
+    let first = rig.os.fd_of("/dev/input/event7");
+    let second = rig.os.fd_of("/dev/input/event8");
+    assert!(rig.os.st().grabbed.contains(&first));
+    assert!(rig.os.st().grabbed.contains(&second));
+    assert_eq!(helper.pointer_uinput_fd, Some(5));
+
+    // Ordinary keyboard key goes through the verdict pipeline.
+    rig.os.press(first, EVDEV_KEY_A, KEY_VALUE_PRESS);
+    helper.read_keyboard(first).unwrap();
+    let frames = rig.channel.sent();
+    let (seq, pressed, code, _, flags) = key_frame(&frames, 0);
+    assert_eq!((pressed, code, flags), (true, EVDEV_KEY_A, HELPER_KEY_NEEDS_VERDICT));
+    verdict(&mut helper, seq, false);
+    assert_eq!(rig.os.typed(), vec![(EVDEV_KEY_A, KEY_VALUE_PRESS)]);
+
+    // Relative motion, wheel, clicks, non-report sync, and stray EV_MSC on the hybrid node.
+    {
+        let mut st = rig.os.st();
+        let queue = st.events.entry(first).or_default();
+        // Empty SYN_REPORT before any pointer event does not emit a blank frame.
+        queue.push_back(RawInputEvent { sec: 5, usec: 1000, ev_type: EV_SYN, code: SYN_REPORT, value: 0 });
+        // Non-SYN_REPORT EV_SYN and EV_MSC are skipped cleanly.
+        queue.push_back(RawInputEvent { sec: 5, usec: 1000, ev_type: EV_SYN, code: 2, value: 0 });
+        queue.push_back(RawInputEvent { sec: 5, usec: 1000, ev_type: 4, code: 4, value: 1 });
+        // Relative motion X+Y ended by SYN_REPORT.
+        queue.push_back(RawInputEvent { sec: 5, usec: 2000, ev_type: EV_REL, code: EVDEV_REL_X, value: 12 });
+        queue.push_back(RawInputEvent { sec: 5, usec: 2000, ev_type: EV_REL, code: EVDEV_REL_Y, value: -4 });
+        queue.push_back(RawInputEvent { sec: 5, usec: 2000, ev_type: EV_SYN, code: SYN_REPORT, value: 0 });
+        // Mouse button press, repeat (ignored), and release + wheel without trailing SYN_REPORT.
+        queue.push_back(RawInputEvent { sec: 5, usec: 3000, ev_type: EV_KEY, code: EVDEV_BTN_MOUSE, value: KEY_VALUE_PRESS });
+        queue.push_back(RawInputEvent { sec: 5, usec: 3500, ev_type: EV_KEY, code: EVDEV_BTN_MOUSE, value: KEY_VALUE_REPEAT });
+        queue.push_back(RawInputEvent { sec: 5, usec: 4000, ev_type: EV_KEY, code: EVDEV_BTN_MOUSE, value: KEY_VALUE_RELEASE });
+        queue.push_back(RawInputEvent { sec: 5, usec: 5000, ev_type: EV_REL, code: EVDEV_WHEEL_CODES[1], value: 1 });
+    }
+    helper.read_keyboard(first).unwrap();
+    let frames = rig.channel.sent();
+    assert!(frames.iter().any(|(kind, _)| *kind == HELPER_MSG_POINTER));
+    assert!(frames.iter().any(|(kind, _)| *kind == HELPER_MSG_WHEEL));
+    assert!(!frames.iter().any(|(kind, _)| *kind == HELPER_MSG_KEY));
+    assert_eq!(
+        rig.os.st().pointer_writes,
+        vec![
+            (EV_REL, EVDEV_REL_X, 12),
+            (EV_REL, EVDEV_REL_Y, -4),
+            (EV_SYN, SYN_REPORT, 0),
+            (EV_KEY, EVDEV_BTN_MOUSE, KEY_VALUE_PRESS),
+            (EV_KEY, EVDEV_BTN_MOUSE, KEY_VALUE_RELEASE),
+            (EV_REL, EVDEV_WHEEL_CODES[1], 1),
+            (EV_SYN, SYN_REPORT, 0),
+        ]
+    );
+
+    // Hold BTN_MOUSE on both hybrid devices and BTN_TASK only on the first; unplugging the first releases only BTN_TASK.
+    rig.os.st().pointer_writes.clear();
+    for (fd, button) in [(first, EVDEV_BTN_MOUSE), (first, EVDEV_BTN_TASK), (second, EVDEV_BTN_MOUSE)] {
+        rig.os.st().events.entry(fd).or_default().push_back(RawInputEvent {
+            sec: 6,
+            usec: 0,
+            ev_type: EV_KEY,
+            code: button,
+            value: KEY_VALUE_PRESS,
+        });
+    }
+    helper.read_keyboard(first).unwrap();
+    helper.read_keyboard(second).unwrap();
+    rig.os.st().pointer_writes.clear();
+    helper.close_keyboard(first).unwrap();
+    assert_eq!(rig.os.st().pointer_writes, vec![(EV_KEY, EVDEV_BTN_TASK, KEY_VALUE_RELEASE), (EV_SYN, SYN_REPORT, 0)]);
+
+    // Disabling grab releases remaining passed buttons on the virtual pointer; cleanup destroys the virtual pointer.
+    rig.os.st().pointer_writes.clear();
+    helper.set_grab_enabled(false).unwrap();
+    assert_eq!(rig.os.st().pointer_writes, vec![(EV_KEY, EVDEV_BTN_MOUSE, KEY_VALUE_RELEASE), (EV_SYN, SYN_REPORT, 0)]);
+    helper.cleanup();
+    assert!(rig.os.st().pointer_destroyed);
+}
+
+#[test]
+fn hybrid_device_falls_back_to_passive_pointer_when_virtual_pointer_fails() {
+    let rig = Rig::new(vec![mx_keys_info("/dev/input/event7")]);
+    rig.os.st().fail_create_pointer = true;
+    let mut helper = rig.helper();
+    helper.start_up().unwrap();
+    assert!(helper.keyboards.is_empty());
+    assert_eq!(helper.pointers.len(), 1);
+    assert!(rig.os.st().grabbed.is_empty());
+    helper.cleanup();
+    assert!(!rig.os.st().pointer_destroyed);
 }
