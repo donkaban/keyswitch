@@ -57,7 +57,7 @@ use crate::win32_controls::{self as w32, Brushes, Fonts, MessageKind, Themed, sc
 use crate::windows_backend::key_name_exists;
 use crate::windows_native::wide;
 use crate::windows_system::{WindowsApplicationCatalog, open_directory};
-use crate::windows_ui_model::{hotkey_problem_text, is_hotkey_setting, settings_window_title, PROMPT_BORDER, UpdateController, SettingSpec, ControlKind, UpdateView, dark_from_apps_use_light_theme, update_view, PAGE_NAMES, UpdateSnapshot, py_str, truthy, Palette, palette, dark_theme, stepped_text, choice_value, parse_number, control_text, status_line, string_list, sorted_casefold, with_application, capture_hint_text, catalog_label, with_word, without, history_row, learning_count_text, rule_row, log_state_text, DiagnosticsInput, diagnostics_text, RESET_BUTTON_LABEL, RESET_BUTTON_HINT, autocorrection_settings, trigger_settings, application_settings, manual_switch_settings, hotkey_settings, system_settings, update_settings, diagnostic_settings, rule_settings, locations_text};
+use crate::windows_ui_model::{hotkey_problem_text, is_hotkey_setting, settings_window_title, PROMPT_BORDER, UpdateController, SettingSpec, ControlKind, UpdateView, WindowBackdrop, dark_from_apps_use_light_theme, update_view, PAGE_NAMES, UpdateSnapshot, py_str, truthy, Palette, palette, dark_theme, stepped_text, choice_value, parse_number, control_text, status_line, string_list, sorted_casefold, with_application, capture_hint_text, catalog_label, with_word, without, history_row, learning_count_text, rule_row, log_state_text, DiagnosticsInput, diagnostics_text, RESET_BUTTON_LABEL, RESET_BUTTON_HINT, autocorrection_settings, trigger_settings, application_settings, manual_switch_settings, hotkey_settings, system_settings, windows_backdrop_setting, update_settings, diagnostic_settings, rule_settings, locations_text};
 
 const LOGGER: &str = "keyswitch.desktop_ui";
 const ID_BASE: usize = 1000;
@@ -255,6 +255,7 @@ struct Ui {
     services: Services,
     resources: RefCell<Option<Resources>>,
     dark: Cell<Option<bool>>,
+    backdrop: Cell<WindowBackdrop>,
     dpi: Cell<i32>,
     active: Cell<usize>,
     pages: RefCell<Vec<Option<Rc<Page>>>>,
@@ -369,6 +370,7 @@ pub fn create(services: Services) -> Option<HWND> {
         services,
         resources: RefCell::new(None),
         dark: Cell::new(None),
+        backdrop: Cell::new(WindowBackdrop::Solid),
         dpi: Cell::new(if window_dpi > 0 { window_dpi } else { dpi }),
         active: Cell::new(0),
         pages: RefCell::new((0..PAGE_NAMES.len()).map(|_| None).collect()),
@@ -383,6 +385,8 @@ pub fn create(services: Services) -> Option<HWND> {
     UI.with(|slot| *slot.borrow_mut() = Some(instance.clone()));
     let theme = instance.theme_setting();
     instance.apply_theme(&theme, false);
+    let backdrop = instance.backdrop_setting();
+    instance.apply_backdrop(&backdrop, false);
     Some(window)
 }
 
@@ -543,6 +547,26 @@ impl Ui {
         self.settings().get("appearance.theme").map_or_else(|| "system".to_owned(), |value| py_str(&value))
     }
 
+    fn backdrop_setting(&self) -> String {
+        self.settings().get("appearance.backdrop").map_or_else(|| "solid".to_owned(), |value| py_str(&value))
+    }
+
+    fn has_backdrop(&self) -> bool {
+        self.backdrop.get() != WindowBackdrop::Solid
+    }
+
+    fn label_color(&self, style: LabelStyle) -> u32 {
+        let palette = self.palette();
+        match style {
+            LabelStyle::Normal | LabelStyle::CardTitle | LabelStyle::PageTitle => palette.foreground,
+            LabelStyle::Muted | LabelStyle::PageSubtitle => palette.muted,
+            LabelStyle::Error => palette.error,
+            LabelStyle::CardTitleModified => palette.accent,
+            LabelStyle::CardTitleHint => PROMPT_BORDER,
+        }
+        .colorref()
+    }
+
     fn setting_bool(&self, path: &str, default: bool) -> bool {
         self.settings().get(path).map_or(default, |value| truthy(&value))
     }
@@ -560,6 +584,8 @@ impl Ui {
                     (self.services.hints.opened)();
                     let theme = self.theme_setting();
                     self.apply_theme(&theme, true);
+                    let backdrop = self.backdrop_setting();
+                    self.apply_backdrop(&backdrop, true);
                     self.build();
                 } else if wparam == 0 && lparam == 0 {
                     self.release();
@@ -652,8 +678,32 @@ impl Ui {
         }
         self.dark.set(Some(dark));
         w32::set_title_bar_dark(self.window, dark);
+        let backdrop = self.backdrop_setting();
+        self.backdrop.set(w32::set_window_backdrop(self.window, &backdrop));
         if rebuild {
             self.build();
+        }
+    }
+
+    fn apply_backdrop(&self, setting: &str, when_changed: bool) {
+        let active = w32::set_window_backdrop(self.window, setting);
+        let previous = self.backdrop.get();
+        if when_changed && previous == active {
+            return;
+        }
+        let surface_changed = (previous == WindowBackdrop::Solid) != (active == WindowBackdrop::Solid);
+        let rebuild = surface_changed && self.built.get();
+        if rebuild {
+            self.release();
+        }
+        self.backdrop.set(active);
+        if rebuild {
+            self.build();
+        } else if self.built.get() {
+            w32::invalidate(self.window);
+            for page in self.pages.borrow().iter().flatten() {
+                w32::invalidate(page.panel);
+            }
         }
     }
 
@@ -711,23 +761,29 @@ impl Ui {
 
     fn build_sidebar(&self) {
         let dpi = self.dpi.get();
+        let backdrop = self.has_backdrop();
+        let palette = self.palette();
         let mut controls = Controls::default();
-        let label = |text: &str, font: windows_sys::Win32::Graphics::Gdi::HFONT| {
+        let label = |text: &str, font: windows_sys::Win32::Graphics::Gdi::HFONT, muted: bool| {
             let hwnd = w32::create_window("STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0, self.window, 0, (0, 0, 10, 10));
             w32::set_font(hwnd, font);
+            if backdrop {
+                let color = if muted { palette.muted } else { palette.foreground };
+                w32::attach_backdrop_label(hwnd, color.colorref(), true);
+            }
             hwnd
         };
         let fonts = self.fonts();
-        controls.sidebar_labels.push(label("KeySwitch", fonts.brand));
-        controls.sidebar_labels.push(label("умная раскладка EN / RU", fonts.base));
+        controls.sidebar_labels.push(label("KeySwitch", fonts.brand, false));
+        controls.sidebar_labels.push(label("умная раскладка EN / RU", fonts.base, true));
         for (index, (_, title)) in PAGE_NAMES.iter().enumerate() {
             let id = self.new_id(Action::Navigate(index));
             let button = w32::create_window("BUTTON", title, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW.to::<u32>(), 0, self.window, id, (0, 0, 10, 10));
             controls.navigation.push(button);
         }
         let state = self.state.borrow();
-        controls.sidebar_layout = label(&state.layout, fonts.base);
-        controls.sidebar_status = label(&state.status, fonts.base);
+        controls.sidebar_layout = label(&state.layout, fonts.base, false);
+        controls.sidebar_status = label(&state.status, fonts.base, true);
         controls.sidebar_labels.push(controls.sidebar_layout);
         controls.sidebar_labels.push(controls.sidebar_status);
         drop(state);
@@ -796,16 +852,27 @@ impl Ui {
         let dpi = self.dpi.get();
         let client = w32::client_rect(self.window);
         let width = scaled(DESKTOP_SIDEBAR_WIDTH_PIXELS, dpi);
-        w32::fill_rect(hdc, &RECT { left: 0, top: 0, right: width, bottom: client.bottom }, sidebar);
-        w32::fill_rect(hdc, &RECT { left: width, top: 0, right: client.right, bottom: client.bottom }, background);
+        let backdrop = self.has_backdrop();
+        if backdrop {
+            w32::fill_rect(hdc, &client, w32::transparent_backdrop_brush());
+            w32::fill_opaque_rect(hdc, &RECT { left: width - 1, top: 0, right: width, bottom: client.bottom }, palette.line.colorref());
+        } else {
+            w32::fill_rect(hdc, &RECT { left: 0, top: 0, right: width, bottom: client.bottom }, sidebar);
+            w32::fill_rect(hdc, &RECT { left: width, top: 0, right: client.right, bottom: client.bottom }, background);
+        }
         // The separator under the navigation.
         if let Some(button) = self.controls.borrow().navigation.last().copied() {
             let rect = window_rect_in(self.window, button);
             let y = rect.bottom + scaled(SIDEBAR_SEPARATOR_PADDING_Y_PIXELS, dpi);
             let pad = scaled(SIDEBAR_PADDING_X_PIXELS, dpi);
-            let brush = w32::solid_brush(palette.sidebar_muted);
-            w32::fill_rect(hdc, &RECT { left: pad, top: y, right: width - pad, bottom: y + 1 }, brush);
-            w32::delete_object(brush);
+            let line = RECT { left: pad, top: y, right: width - pad, bottom: y + 1 };
+            if backdrop {
+                w32::fill_opaque_rect(hdc, &line, palette.line.colorref());
+            } else {
+                let brush = w32::solid_brush(palette.sidebar_muted);
+                w32::fill_rect(hdc, &line, brush);
+                w32::delete_object(brush);
+            }
         }
     }
 
@@ -824,16 +891,29 @@ impl Ui {
         let action = id.checked_sub(ID_BASE).and_then(|index| self.actions.borrow().get(index).copied());
         let resources = self.resources.borrow();
         let Some(resources) = resources.as_ref() else { return };
+        let backdrop = self.has_backdrop();
         match action {
             Some(Action::Navigate(index)) => {
                 let selected = index == self.active.get();
                 let palette = resources.brushes.palette;
-                let color = if selected { palette.accent } else { palette.sidebar };
-                let brush = w32::solid_brush(color);
-                w32::draw_navigation(item, brush, palette.sidebar_text.colorref(), resources.fonts.base, self.dpi.get());
-                w32::delete_object(brush);
+                if backdrop {
+                    let fill = if selected { Some(palette.accent.colorref()) } else { None };
+                    let text_color = if selected { 0x00ff_ffff } else { palette.foreground.colorref() };
+                    w32::draw_navigation_backdrop(item, fill, text_color, palette.accent.colorref(), resources.fonts.base, self.dpi.get());
+                } else {
+                    let color = if selected { palette.accent } else { palette.sidebar };
+                    let brush = w32::solid_brush(color);
+                    w32::draw_navigation(item, brush, palette.sidebar_text.colorref(), resources.fonts.base, self.dpi.get());
+                    w32::delete_object(brush);
+                }
             }
-            Some(Action::Setting(_)) => w32::draw_choice(item, &resources.brushes, resources.fonts.base, self.dpi.get(), false),
+            Some(Action::Setting(_)) => {
+                if backdrop {
+                    w32::draw_choice_backdrop(item, &resources.brushes, resources.fonts.base, self.dpi.get(), false);
+                } else {
+                    w32::draw_choice(item, &resources.brushes, resources.fonts.base, self.dpi.get(), false);
+                }
+            }
             _ => {}
         }
     }
@@ -1012,7 +1092,11 @@ impl Ui {
     fn page_message(&self, panel: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match message {
             WM_ERASEBKGND => {
-                let brush = self.resources.borrow().as_ref().map(|resources| resources.brushes.content)?;
+                let brush = if self.has_backdrop() {
+                    w32::transparent_backdrop_brush()
+                } else {
+                    self.resources.borrow().as_ref().map(|resources| resources.brushes.content)?
+                };
                 let rect = w32::client_rect(panel);
                 w32::fill_rect(wparam.pointer_mut::<std::ffi::c_void>(), &rect, brush);
                 Some(1)
@@ -1107,7 +1191,7 @@ impl Ui {
             let dpi = self.dpi.get();
             if let Ok(nodes) = page.nodes.try_borrow() {
                 let marked = page.marked.borrow();
-                paint_nodes(&nodes, hdc, &PaintContext { scroll, dpi, palette, frame_font: resources.fonts.frame, settings: self.settings(), controls: &self.settings_controls.borrow(), marked: marked.as_deref() });
+                paint_nodes(&nodes, hdc, &PaintContext { window: panel, backdrop: self.has_backdrop(), scroll, dpi, palette, frame_font: resources.fonts.frame, settings: self.settings(), controls: &self.settings_controls.borrow(), marked: marked.as_deref() });
             }
         }
         // SAFETY: ends the paint begun above.
@@ -1352,11 +1436,13 @@ impl Ui {
             if setting.spec.kind == ControlKind::Bool {
                 w32::set_modified(setting.title, modified);
             } else if let Some(page) = self.pages.borrow().iter().flatten().find(|page| page.styles.borrow().contains_key(&setting.title.to::<isize>())) {
-                page.styles.borrow_mut().insert(
-                    setting.title.to::<isize>(),
-                    if modified { LabelStyle::CardTitleModified } else { LabelStyle::CardTitle },
-                );
-                w32::invalidate(setting.title);
+                let style = if modified { LabelStyle::CardTitleModified } else { LabelStyle::CardTitle };
+                page.styles.borrow_mut().insert(setting.title.to::<isize>(), style);
+                if self.has_backdrop() {
+                    w32::update_backdrop_label_color(setting.title, self.label_color(style), false);
+                } else {
+                    w32::invalidate(setting.title);
+                }
             }
         }
     }
@@ -1380,6 +1466,8 @@ impl Ui {
             self.relayout_all();
             let theme = self.theme_setting();
             self.apply_theme(&theme, false);
+            let backdrop = self.backdrop_setting();
+            self.apply_backdrop(&backdrop, false);
             self.refresh_exclusion_lists();
             return;
         }
@@ -1388,6 +1476,7 @@ impl Ui {
         self.relayout_all();
         match path {
             "appearance.theme" => self.apply_theme(&py_str(value), false),
+            "appearance.backdrop" => self.apply_backdrop(&py_str(value), true),
             "exclusions.applications" | "exclusions.words" => self.refresh_exclusion_lists(),
             _ => {}
         }
@@ -1514,7 +1603,11 @@ impl Ui {
         if let Some(path) = path {
             for setting in self.settings_controls.borrow().iter().filter(|setting| setting.spec.path == path && setting.spec.kind != ControlKind::Bool) {
                 page.styles.borrow_mut().insert(setting.title.to::<isize>(), LabelStyle::CardTitleHint);
-                w32::invalidate(setting.title);
+                if self.has_backdrop() {
+                    w32::update_backdrop_label_color(setting.title, self.label_color(LabelStyle::CardTitleHint), false);
+                } else {
+                    w32::invalidate(setting.title);
+                }
             }
         }
         w32::invalidate(page.panel);
@@ -1988,6 +2081,8 @@ fn layout_setting(setting: &mut SettingNode, x: i32, width: i32, mut y: i32, con
 }
 
 struct PaintContext<'a> {
+    window: HWND,
+    backdrop: bool,
     scroll: i32,
     dpi: i32,
     palette: Palette,
@@ -2013,7 +2108,6 @@ fn paint_nodes(nodes: &[Node], hdc: HDC, context: &PaintContext<'_>) {
             Node::Section { title, children, rect } | Node::HintCard { title, children, rect, .. } => {
                 let shifted = RECT { left: rect.left, top: rect.top - context.scroll, right: rect.right, bottom: rect.bottom - context.scroll };
                 let frame = if matches!(node, Node::HintCard { .. }) { PROMPT_BORDER } else { context.palette.line };
-                w32::frame_rect(hdc, &shifted, frame.colorref());
                 let title_text = format!(" {title} ");
                 let mut text_rect = RECT {
                     left: shifted.left + scaled(SECTION_PADDING_X_PIXELS - 6, context.dpi),
@@ -2022,10 +2116,17 @@ fn paint_nodes(nodes: &[Node], hdc: HDC, context: &PaintContext<'_>) {
                     bottom: shifted.top + w32::line_height(context.frame_font),
                 };
                 let width = w32::text_width(context.frame_font, &title_text);
-                let brush = w32::solid_brush(context.palette.content);
-                w32::fill_rect(hdc, &RECT { left: text_rect.left, top: text_rect.top, right: text_rect.left + width, bottom: text_rect.bottom }, brush);
-                w32::delete_object(brush);
-                w32::draw_label_text(hdc, &title_text, &mut text_rect, context.frame_font, context.palette.foreground.colorref());
+                if context.backdrop {
+                    w32::frame_rect_composited(hdc, &shifted, frame.colorref(), Some((text_rect.left, text_rect.left + width)));
+                    let mut title_box = RECT { left: text_rect.left, top: text_rect.top, right: (text_rect.left + width).min(shifted.right), bottom: text_rect.bottom };
+                    w32::draw_label_text_composited(context.window, hdc, &title_text, &mut title_box, context.frame_font, context.palette.foreground.colorref());
+                } else {
+                    w32::frame_rect(hdc, &shifted, frame.colorref());
+                    let brush = w32::solid_brush(context.palette.content);
+                    w32::fill_rect(hdc, &RECT { left: text_rect.left, top: text_rect.top, right: text_rect.left + width, bottom: text_rect.bottom }, brush);
+                    w32::delete_object(brush);
+                    w32::draw_label_text(hdc, &title_text, &mut text_rect, context.frame_font, context.palette.foreground.colorref());
+                }
                 paint_nodes(children, hdc, context);
             }
             Node::Columns { left, right } => {
@@ -2037,10 +2138,15 @@ fn paint_nodes(nodes: &[Node], hdc: HDC, context: &PaintContext<'_>) {
                 let marked = control.is_some_and(|control| context.marked == Some(control.spec.path.as_str()));
                 let modified = control.is_some_and(|control| !context.settings.is_default(&control.spec.path));
                 if marked || modified {
-                    let brush = w32::solid_brush(if marked { PROMPT_BORDER } else { context.palette.accent });
+                    let color = if marked { PROMPT_BORDER } else { context.palette.accent };
                     let marker = RECT { left: setting.marker.left, top: setting.marker.top - context.scroll, right: setting.marker.right, bottom: setting.marker.bottom - context.scroll };
-                    w32::fill_rect(hdc, &marker, brush);
-                    w32::delete_object(brush);
+                    if context.backdrop {
+                        w32::fill_opaque_rect(hdc, &marker, color.colorref());
+                    } else {
+                        let brush = w32::solid_brush(color);
+                        w32::fill_rect(hdc, &marker, brush);
+                        w32::delete_object(brush);
+                    }
                 }
             }
             Node::Label(_) | Node::Row { .. } | Node::List { .. } => {}
@@ -2073,6 +2179,9 @@ impl Builder<'_> {
         let hwnd = w32::create_window("STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 0, self.panel, 0, (0, 0, 10, 10));
         w32::set_font(hwnd, label_font(&self.ui.fonts(), style));
         self.page.styles.borrow_mut().insert(hwnd.to::<isize>(), style);
+        if self.ui.has_backdrop() {
+            w32::attach_backdrop_label(hwnd, self.ui.label_color(style), false);
+        }
         hwnd
     }
 
@@ -2112,6 +2221,9 @@ impl Builder<'_> {
         let hwnd = w32::create_window("EDIT", text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | style, WS_EX_CLIENTEDGE, self.panel, 0, (0, 0, 10, 10));
         w32::set_font(hwnd, self.ui.fonts().base);
         w32::apply_control_theme(hwnd, self.ui.dark.get().unwrap_or(false), Themed::Field);
+        if self.ui.has_backdrop() {
+            w32::attach_opaque_control(hwnd);
+        }
         hwnd
     }
 
@@ -2132,6 +2244,9 @@ impl Builder<'_> {
         );
         w32::set_font(hwnd, self.ui.fonts().base);
         w32::apply_control_theme(hwnd, self.ui.dark.get().unwrap_or(false), Themed::Explorer);
+        if self.ui.has_backdrop() {
+            w32::attach_opaque_control(hwnd);
+        }
         let height = rows * w32::line_height(self.ui.fonts().base) + self.px(6);
         (Node::List { hwnd, height, top: 0, fill: false }, hwnd)
     }
@@ -2153,6 +2268,9 @@ impl Builder<'_> {
         let text = w32::create_window("STATIC", &view.text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_NOTIFY, 0, self.panel, text_id, (0, 0, 10, 10));
         w32::set_font(text, self.ui.fonts().base);
         self.page.styles.borrow_mut().insert(text.to::<isize>(), LabelStyle::Normal);
+        if self.ui.has_backdrop() {
+            w32::attach_backdrop_label(text, self.ui.label_color(LabelStyle::Normal), false);
+        }
         let (ok, ok_window) = self.action_button(view.ok, Action::Hint(view.id, Click::Ok), 0);
         let (never, never_window) = self.action_button(view.never, Action::Hint(view.id, Click::Never), STANDARD_GAP_PIXELS);
         let row = flow_row(vec![ok, never, self.spacer()], self.px(CARD_TITLE_GAP_PIXELS));
@@ -2201,12 +2319,18 @@ impl Builder<'_> {
                     control = w32::create_window("EDIT", &control_text(spec, stored.as_ref()), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL.to::<u32>(), WS_EX_CLIENTEDGE, self.panel, id, (0, 0, 10, 10));
                     w32::set_font(control, fonts.base);
                     w32::apply_control_theme(control, dark, Themed::Field);
+                    if ui.has_backdrop() {
+                        w32::attach_opaque_control(control);
+                    }
                     w32::guard_wheel(control);
                 }
                 ControlKind::Bool | ControlKind::Text => {
                     control = w32::create_window("EDIT", &control_text(spec, stored.as_ref()), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL.to::<u32>(), WS_EX_CLIENTEDGE, self.panel, id, (0, 0, 10, 10));
                     w32::set_font(control, fonts.base);
                     w32::apply_control_theme(control, dark, Themed::Field);
+                    if ui.has_backdrop() {
+                        w32::attach_opaque_control(control);
+                    }
                 }
             }
         }
@@ -2235,6 +2359,9 @@ impl Builder<'_> {
                 w32::set_modified(title, true);
             } else {
                 self.page.styles.borrow_mut().insert(title.to::<isize>(), LabelStyle::CardTitleModified);
+                if ui.has_backdrop() {
+                    w32::update_backdrop_label_color(title, ui.label_color(LabelStyle::CardTitleModified), false);
+                }
             }
         }
         Node::Setting(SettingNode { index, kind: spec.kind, title, control, updown, reset, description, marker: RECT { left: 0, top: 0, right: 0, bottom: 0 } })
@@ -2292,6 +2419,9 @@ impl Builder<'_> {
         let entry = w32::create_window("EDIT", "", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL.to::<u32>(), WS_EX_CLIENTEDGE, self.panel, id, (0, 0, 10, 10));
         w32::set_font(entry, self.ui.fonts().test);
         w32::apply_control_theme(entry, self.ui.dark.get().unwrap_or(false), Themed::Field);
+        if self.ui.has_backdrop() {
+            w32::attach_opaque_control(entry);
+        }
         let height = w32::line_height(self.ui.fonts().test) + self.px(8);
         let row = flow_row(vec![RowCell { hwnd: entry, width: 0, height, extra: 0, gap: 0 }], self.px(TEST_ENTRY_PADDING_TOP_PIXELS));
         let note = self.label("Поле обрабатывается тем же глобальным Win32 backend, что и другие приложения.", LabelStyle::Muted, 0, self.px(TEST_ENTRY_PADDING_BOTTOM_PIXELS));
@@ -2334,7 +2464,10 @@ impl Builder<'_> {
     }
 
     fn appearance(&mut self) -> Vec<Node> {
-        vec![self.settings_section("Интеграция с Windows", &system_settings())]
+        let mut specs = system_settings();
+        let position = specs.iter().position(|spec| spec.path == "appearance.theme").map_or(specs.len(), |index| index + 1);
+        specs.insert(position, windows_backdrop_setting());
+        vec![self.settings_section("Интеграция с Windows", &specs)]
     }
 
     fn exclusions(&mut self) -> Vec<Node> {
@@ -2495,6 +2628,9 @@ impl Builder<'_> {
         );
         w32::set_font(text, self.ui.fonts().base);
         w32::apply_control_theme(text, self.ui.dark.get().unwrap_or(false), Themed::Field);
+        if self.ui.has_backdrop() {
+            w32::attach_opaque_control(text);
+        }
         let height = DIAGNOSTICS_TEXT_HEIGHT_ROWS * w32::line_height(self.ui.fonts().base) + self.px(6);
         let (refresh, _) = self.button_cell("Обновить", Button::RefreshDiagnostics, 0);
         let (copy, _) = self.button_cell("Копировать", Button::CopyDiagnostics, STANDARD_GAP_PIXELS);

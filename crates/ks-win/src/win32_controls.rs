@@ -8,27 +8,33 @@
 #![expect(clippy::not_unsafe_ptr_arg_deref, reason = "a window, font or brush handle is opaque: a stale one fails the call")]
 use ks_cast::To as _;
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
+use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::{
-    InvalidateRect,
-    CreateFontIndirectW, CreateFontW, CreatePen, CreateSolidBrush, DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DT_WORDBREAK, DeleteObject, DrawFocusRect, DrawTextW, Ellipse, FillRect, GetDC, GetDeviceCaps, GetTextExtentPoint32W, HBRUSH,
-    HFONT, HGDIOBJ, LOGPIXELSY, LineTo, MoveToEx, PS_SOLID, Rectangle, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    BLACK_BRUSH, BeginPaint, CreateFontIndirectW, CreateFontW, CreatePen, CreateSolidBrush, DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteObject, DrawFocusRect, DrawTextW, Ellipse, EndPaint, FillRect,
+    GetDC, GetDeviceCaps, GetStockObject, GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, LOGPIXELSY, LineTo,
+    MoveToEx, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, Rectangle, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_PATHMUSTEXIST, OPENFILENAMEW};
 use windows_sys::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, ODS_FOCUS,
-    LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVIF_TEXT, LVITEMW, LVM_DELETEALLITEMS, LVM_GETNEXTITEM,
-    LVM_INSERTCOLUMNW, LVM_INSERTITEMW, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMCOUNT, LVM_SETITEMTEXTW, LVM_SETBKCOLOR,
-    LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, LVNI_SELECTED, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_REPORT,
-    LVS_SHOWSELALWAYS, SetWindowTheme,
+    BP_PAINTPARAMS, BPBF_TOPDOWNDIB, BPPF_ERASE, BeginBufferedPaint, BufferedPaintInit, BufferedPaintSetAlpha, CloseThemeData,
+    DRAWITEMSTRUCT, DTT_COMPOSITED, DTT_TEXTCOLOR, DTTOPTS, DrawThemeTextEx, EndBufferedPaint, LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW,
+    LVIF_TEXT, LVITEMW, LVM_DELETEALLITEMS, LVM_GETNEXTITEM, LVM_INSERTCOLUMNW, LVM_INSERTITEMW, LVM_SETBKCOLOR,
+    LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMCOUNT, LVM_SETITEMTEXTW, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, LVNI_SELECTED,
+    LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_REPORT, LVS_SHOWSELALWAYS, MARGINS, ODS_FOCUS, OpenThemeData, SetWindowTheme,
 };
 use windows_sys::Win32::UI::HiDpi::SystemParametersInfoForDpi;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -36,12 +42,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_FINDSTRINGEXACT, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT, CB_SETCURSEL, CB_SETITEMHEIGHT,
     CreateWindowExW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetParent, GetWindowLongPtrW, GetWindowTextLengthW,
     GetWindowTextW, LB_ADDSTRING, LB_GETCURSEL, LB_GETTEXT, LB_GETTEXTLEN, LB_RESETCONTENT, MB_ICONERROR,
-    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MessageBoxW, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS,
-    SendMessageW, SetWindowLongPtrW, SetWindowTextW, WM_MOUSEWHEEL, WM_SETFONT,
+    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MessageBoxW, NONCLIENTMETRICSW, PRF_CLIENT, PRF_ERASEBKGND,
+    SPI_GETNONCLIENTMETRICS, SendMessageW, SetWindowLongPtrW, SetWindowTextW, WM_CHAR, WM_CLEAR, WM_CUT, WM_ERASEBKGND,
+    WM_GETFONT, WM_KILLFOCUS, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_PAINT, WM_PASTE, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT,
+    WM_SETTEXT, WM_UNDO,
 };
 
 use crate::windows_native::wide;
-use crate::windows_ui_model::Palette;
+use crate::windows_ui_model::{Palette, WindowBackdrop, window_backdrop};
 
 #[must_use]
 pub fn scaled(pixels: i32, dpi: i32) -> i32 {
@@ -322,6 +330,175 @@ pub fn set_title_bar_dark(window: HWND, dark: bool) {
     }
 }
 
+/// The running Windows major, minor and build numbers as reported by `RtlGetVersion`.
+#[must_use]
+pub fn windows_version() -> (u32, u32, u32) {
+    // SAFETY: RtlGetVersion fills the structure whose size it is told.
+    unsafe {
+        let mut info: OSVERSIONINFOW = std::mem::zeroed();
+        info.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>().low::<u32>();
+        RtlGetVersion(&raw mut info);
+        (info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber)
+    }
+}
+
+/// Applies the requested DWM system backdrop on Windows 11 22H2 and newer, returning the active backdrop mode.
+pub fn set_window_backdrop(window: HWND, setting: &str) -> WindowBackdrop {
+    let (major, _, build) = windows_version();
+    let wanted = window_backdrop(setting, major, build);
+    let backdrop_type = match wanted {
+        WindowBackdrop::Solid => DWMSBT_NONE,
+        WindowBackdrop::Mica => DWMSBT_MAINWINDOW,
+        WindowBackdrop::Acrylic => DWMSBT_TRANSIENTWINDOW,
+    };
+    let margins = if wanted == WindowBackdrop::Solid {
+        MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 }
+    } else {
+        MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }
+    };
+    // SAFETY: margins and backdrop_type are plain values that live through the DWM calls.
+    unsafe {
+        let _ = DwmExtendFrameIntoClientArea(window, &raw const margins);
+        let status = DwmSetWindowAttribute(
+            window,
+            DWMWA_SYSTEMBACKDROP_TYPE.to::<u32>(),
+            std::ptr::from_ref(&backdrop_type).cast::<c_void>(),
+            4,
+        );
+        if wanted != WindowBackdrop::Solid && status < 0 {
+            let zero = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 };
+            let _ = DwmExtendFrameIntoClientArea(window, &raw const zero);
+            return WindowBackdrop::Solid;
+        }
+    }
+    wanted
+}
+
+/// Stock black brush: fills a client area with ARGB (0, 0, 0, 0) so DWM Mica/Acrylic shows through.
+#[must_use]
+pub fn transparent_backdrop_brush() -> HBRUSH {
+    // SAFETY: BLACK_BRUSH is a system stock GDI object that must not be deleted.
+    unsafe { GetStockObject(BLACK_BRUSH) }
+}
+
+thread_local! {
+    static BUFFERED_PAINT_READY: Cell<bool> = const { Cell::new(false) };
+}
+
+fn ensure_buffered_paint() {
+    BUFFERED_PAINT_READY.with(|ready| {
+        if !ready.get() {
+            // SAFETY: initialises UxTheme buffered painting once for the UI thread.
+            let status = unsafe { BufferedPaintInit() };
+            if status >= 0 {
+                ready.set(true);
+            }
+        }
+    });
+}
+
+fn paint_buffered(hdc: HDC, rect: &RECT, erase: bool, draw: impl FnOnce(HDC, isize)) {
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return;
+    }
+    ensure_buffered_paint();
+    let params = BP_PAINTPARAMS {
+        cbSize: size_of::<BP_PAINTPARAMS>().low::<u32>(),
+        dwFlags: if erase { BPPF_ERASE } else { 0 },
+        prcExclude: null(),
+        pBlendFunction: null(),
+    };
+    let mut buffered_dc: HDC = null_mut();
+    // SAFETY: BeginBufferedPaint/EndBufferedPaint are paired on this HDC and rect lives through the call.
+    unsafe {
+        let handle = BeginBufferedPaint(hdc, rect, BPBF_TOPDOWNDIB, &raw const params, &raw mut buffered_dc);
+        if handle == 0 || buffered_dc.is_null() {
+            draw(hdc, 0);
+            return;
+        }
+        draw(buffered_dc, handle);
+        let _ = EndBufferedPaint(handle, 1);
+    }
+}
+
+fn draw_composited_text(window: HWND, hdc: HDC, text: &str, rect: &mut RECT, font: HFONT, color: u32, flags: u32) {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.is_empty() {
+        return;
+    }
+    let class = wide("WINDOW");
+    // SAFETY: font is selected and restored; theme handle is closed before returning; text and rect live through the call.
+    unsafe {
+        let old_font = if font.is_null() { null_mut() } else { SelectObject(hdc, font) };
+        let theme = OpenThemeData(window, class.as_ptr());
+        if theme != 0 {
+            let mut options = DTTOPTS {
+                dwSize: size_of::<DTTOPTS>().low::<u32>(),
+                dwFlags: DTT_COMPOSITED | DTT_TEXTCOLOR,
+                crText: color,
+                ..DTTOPTS::default()
+            };
+            let _ = DrawThemeTextEx(theme, hdc, 0, 0, units.as_ptr(), units.len().low::<i32>(), flags, rect, &raw mut options);
+            let _ = CloseThemeData(theme);
+        } else {
+            SetBkMode(hdc, TRANSPARENT.bits::<i32>());
+            SetTextColor(hdc, color);
+            DrawTextW(hdc, units.as_ptr(), units.len().low::<i32>(), rect, flags);
+        }
+        if !old_font.is_null() {
+            SelectObject(hdc, old_font);
+        }
+    }
+}
+
+/// Fills `rect` with an opaque solid colour (alpha = 255) over a DWM backdrop surface.
+pub fn fill_opaque_rect(hdc: HDC, rect: &RECT, color: u32) {
+    paint_buffered(hdc, rect, false, |buffered_dc, handle| {
+        // SAFETY: brush is created, used on the buffered DC, and deleted; alpha is forced opaque.
+        unsafe {
+            let brush = CreateSolidBrush(color);
+            FillRect(buffered_dc, rect, brush);
+            DeleteObject(brush);
+            if handle != 0 {
+                let _ = BufferedPaintSetAlpha(handle, rect, 255);
+            }
+        }
+    });
+}
+
+/// Draws a 1-pixel opaque section frame leaving the interior transparent and an optional gap in the top edge for a title.
+pub fn frame_rect_composited(hdc: HDC, rect: &RECT, color: u32, title_gap: Option<(i32, i32)>) {
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return;
+    }
+    match title_gap {
+        Some((gap_left, gap_right)) => {
+            let left_end = gap_left.clamp(rect.left, rect.right);
+            let right_start = gap_right.clamp(rect.left, rect.right);
+            if left_end > rect.left {
+                fill_opaque_rect(hdc, &RECT { left: rect.left, top: rect.top, right: left_end, bottom: rect.top + 1 }, color);
+            }
+            if rect.right > right_start {
+                fill_opaque_rect(hdc, &RECT { left: right_start, top: rect.top, right: rect.right, bottom: rect.top + 1 }, color);
+            }
+        }
+        None => fill_opaque_rect(hdc, &RECT { left: rect.left, top: rect.top, right: rect.right, bottom: rect.top + 1 }, color),
+    }
+    fill_opaque_rect(hdc, &RECT { left: rect.left, top: rect.bottom - 1, right: rect.right, bottom: rect.bottom }, color);
+    fill_opaque_rect(hdc, &RECT { left: rect.left, top: rect.top, right: rect.left + 1, bottom: rect.bottom }, color);
+    fill_opaque_rect(hdc, &RECT { left: rect.right - 1, top: rect.top, right: rect.right, bottom: rect.bottom }, color);
+}
+
+/// Draws a single line of alpha-composited text over a DWM backdrop surface.
+pub fn draw_label_text_composited(window: HWND, hdc: HDC, text: &str, rect: &mut RECT, font: HFONT, color: u32) {
+    let bounds = *rect;
+    paint_buffered(hdc, &bounds, true, |buffered_dc, _| {
+        let mut draw_rect = bounds;
+        draw_composited_text(window, buffered_dc, text, &mut draw_rect, font, color, DT_SINGLELINE | DT_LEFT | DT_NOPREFIX);
+        *rect = draw_rect;
+    });
+}
+
 // -------------------------------------------------------------------------------------- owner-drawn buttons
 
 const STATE_CHECKED: isize = 1;
@@ -434,6 +611,94 @@ pub fn draw_choice(item: &DRAWITEMSTRUCT, brushes: &Brushes, font: HFONT, dpi: i
     }
 }
 
+/// Draws a check box or a radio button over a translucent DWM backdrop surface.
+pub fn draw_choice_backdrop(item: &DRAWITEMSTRUCT, brushes: &Brushes, font: HFONT, dpi: i32, radio: bool) {
+    let palette = &brushes.palette;
+    let rect = item.rcItem;
+    // SAFETY: reads the state word of the item's window.
+    let state = (unsafe { GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) }).to::<isize>();
+    let (checked, modified) = (state & STATE_CHECKED != 0, state & STATE_MODIFIED != 0);
+    let size = scaled(16, dpi);
+    let top = rect.top + scaled(1, dpi);
+    let (left, right, bottom) = (rect.left + 1, rect.left + 1 + size, top + size);
+    let text = text_of(item.hwndItem);
+    let mut text_rect = RECT { left: right + scaled(8, dpi), top: rect.top, right: rect.right, bottom: rect.bottom };
+    paint_buffered(item.hDC, &rect, true, |buffered_dc, handle| {
+        // SAFETY: draws the indicator on the buffered DC, forces its rectangle opaque, and draws composited text.
+        unsafe {
+            let face = if checked && !radio { CreateSolidBrush(rgb(palette.accent)) } else { CreateSolidBrush(rgb(palette.field)) };
+            let outline = if checked { rgb(palette.accent) } else { rgb(palette.muted) };
+            with_pen_and_brush(buffered_dc, outline, 1, face, || {
+                if radio {
+                    Ellipse(buffered_dc, left, top, right, bottom);
+                } else {
+                    Rectangle(buffered_dc, left, top, right, bottom);
+                }
+            });
+            DeleteObject(face);
+            if checked {
+                if radio {
+                    let dot = CreateSolidBrush(rgb(palette.accent));
+                    let inset = scaled(4, dpi);
+                    with_pen_and_brush(buffered_dc, rgb(palette.accent), 1, dot, || {
+                        Ellipse(buffered_dc, left + inset, top + inset, right - inset, bottom - inset);
+                    });
+                    DeleteObject(dot);
+                } else {
+                    let pen = CreatePen(PS_SOLID, scaled(2, dpi).max(2), 0x00ff_ffff);
+                    let old_pen = SelectObject(buffered_dc, pen);
+                    let unit = size.to::<f32>() / 16.0;
+                    let at = |x: f32, y: f32| ((left.to::<f32>() + x * unit).to::<i32>(), (top.to::<f32>() + y * unit).to::<i32>());
+                    let (x1, y1) = at(3.5, 8.5);
+                    let (x2, y2) = at(6.5, 11.5);
+                    let (x3, y3) = at(12.5, 4.5);
+                    MoveToEx(buffered_dc, x1, y1, null_mut());
+                    LineTo(buffered_dc, x2, y2);
+                    LineTo(buffered_dc, x3, y3);
+                    SelectObject(buffered_dc, old_pen);
+                    DeleteObject(pen);
+                }
+            }
+            if handle != 0 {
+                let indicator = RECT { left, top, right, bottom };
+                let _ = BufferedPaintSetAlpha(handle, &raw const indicator, 255);
+            }
+        }
+        let color = if modified { rgb(palette.accent) } else { rgb(palette.foreground) };
+        draw_composited_text(item.hwndItem, buffered_dc, &text, &mut text_rect, font, color, DT_WORDBREAK | DT_NOPREFIX | DT_LEFT);
+    });
+    if item.itemState & ODS_FOCUS != 0 {
+        let focus = RECT { left: text_rect.left - 2, top: rect.top, right: rect.right, bottom: rect.bottom };
+        frame_rect_composited(item.hDC, &focus, rgb(palette.accent), None);
+    }
+}
+
+/// Draws one of the sidebar's navigation buttons over a translucent DWM backdrop surface.
+pub fn draw_navigation_backdrop(item: &DRAWITEMSTRUCT, selected_fill: Option<u32>, text_color: u32, focus_color: u32, font: HFONT, dpi: i32) {
+    let rect = item.rcItem;
+    let text = text_of(item.hwndItem);
+    paint_buffered(item.hDC, &rect, true, |buffered_dc, handle| {
+        if let Some(fill_color) = selected_fill {
+            // SAFETY: brush is created, used on the buffered DC, and deleted; alpha is forced opaque for the active pill.
+            unsafe {
+                let brush = CreateSolidBrush(fill_color);
+                FillRect(buffered_dc, &raw const rect, brush);
+                DeleteObject(brush);
+                if handle != 0 {
+                    let _ = BufferedPaintSetAlpha(handle, &raw const rect, 255);
+                }
+            }
+        }
+        let mut text_rect = rect;
+        text_rect.left += scaled(crate::constants::NAVIGATION_BUTTON_PADDING_X_PIXELS, dpi);
+        draw_composited_text(item.hwndItem, buffered_dc, &text, &mut text_rect, font, text_color, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+    });
+    if item.itemState & ODS_FOCUS != 0 {
+        let inner = RECT { left: rect.left + 1, top: rect.top + 1, right: rect.right - 1, bottom: rect.bottom - 1 };
+        frame_rect_composited(item.hDC, &inner, focus_color, None);
+    }
+}
+
 /// Draws one of the sidebar's navigation buttons: flat, white text, the accent colour for the page that is open.
 pub fn draw_navigation(item: &DRAWITEMSTRUCT, fill: HBRUSH, text_color: u32, font: HFONT, dpi: i32) {
     let hdc = item.hDC;
@@ -492,7 +757,7 @@ pub fn frame_rect(hdc: *mut c_void, rect: &RECT, color: u32) {
     unsafe {
         let pen = CreatePen(PS_SOLID, 1, color);
         let old_pen = SelectObject(hdc, pen);
-        let old_brush = SelectObject(hdc, windows_sys::Win32::Graphics::Gdi::GetStockObject(windows_sys::Win32::Graphics::Gdi::NULL_BRUSH));
+        let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
         Rectangle(hdc, rect.left, rect.top, rect.right, rect.bottom);
         SelectObject(hdc, old_pen);
         SelectObject(hdc, old_brush);
@@ -501,6 +766,115 @@ pub fn frame_rect(hdc: *mut c_void, rect: &RECT, color: u32) {
 }
 
 // ------------------------------------------------------------------------------------------------------ the wheel
+
+const BACKDROP_LABEL_SUBCLASS_ID: usize = 2;
+const OPAQUE_CONTROL_SUBCLASS_ID: usize = 3;
+const LABEL_SINGLE_LINE_FLAG: usize = 1 << 24;
+
+fn pack_label_data(color: u32, single_line_ellipsis: bool) -> usize {
+    (color & 0x00ff_ffff).to::<usize>() | if single_line_ellipsis { LABEL_SINGLE_LINE_FLAG } else { 0 }
+}
+
+unsafe extern "system" fn backdrop_label_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
+    match message {
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            // SAFETY: PAINTSTRUCT is plain data filled by BeginPaint.
+            let mut paint: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+            // SAFETY: BeginPaint/EndPaint are paired on this window; composited text draws into an erased buffered DC.
+            let hdc = unsafe { BeginPaint(window, &raw mut paint) };
+            let rect = client_rect(window);
+            let font = send(window, WM_GETFONT, 0, 0).bits::<usize>().pointer_mut::<c_void>();
+            let text = text_of(window);
+            let color = (data & 0x00ff_ffff).low::<u32>();
+            let flags = if data & LABEL_SINGLE_LINE_FLAG != 0 {
+                DT_SINGLELINE | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS
+            } else {
+                DT_WORDBREAK | DT_LEFT | DT_NOPREFIX
+            };
+            paint_buffered(hdc, &rect, true, |buffered_dc, _| {
+                let mut draw_rect = rect;
+                draw_composited_text(window, buffered_dc, &text, &mut draw_rect, font, color, flags);
+            });
+            // SAFETY: ends the paint begun above.
+            unsafe { EndPaint(window, &raw const paint) };
+            0
+        }
+        WM_SETTEXT => {
+            // SAFETY: forwards text update then invalidates so the composited surface redraws cleanly.
+            let result = unsafe { DefSubclassProc(window, message, wparam, lparam) };
+            invalidate(window);
+            result
+        }
+        // SAFETY: passes every other message to the standard control procedure.
+        _ => unsafe { DefSubclassProc(window, message, wparam, lparam) },
+    }
+}
+
+/// Subclasses a `STATIC` label so its text renders with proper alpha over DWM Mica/Acrylic.
+pub fn attach_backdrop_label(window: HWND, color: u32, single_line_ellipsis: bool) {
+    // SAFETY: the procedure is a plain function that outlives the window and stores no heap state.
+    unsafe { SetWindowSubclass(window, Some(backdrop_label_proc), BACKDROP_LABEL_SUBCLASS_ID, pack_label_data(color, single_line_ellipsis)) };
+}
+
+/// Updates the composited colour of a `STATIC` label subclassed with `attach_backdrop_label`.
+pub fn update_backdrop_label_color(window: HWND, color: u32, single_line_ellipsis: bool) {
+    attach_backdrop_label(window, color, single_line_ellipsis);
+    invalidate(window);
+}
+
+unsafe extern "system" fn opaque_control_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    match message {
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            // SAFETY: PAINTSTRUCT is plain data filled by BeginPaint.
+            let mut paint: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+            // SAFETY: renders the control into a 32-bit buffered DC via WM_PRINTCLIENT and marks the whole client area opaque.
+            let hdc = unsafe { BeginPaint(window, &raw mut paint) };
+            let rect = client_rect(window);
+            paint_buffered(hdc, &rect, false, |buffered_dc, handle| {
+                // SAFETY: DefSubclassProc runs the standard control's WM_PRINTCLIENT into our buffered DC.
+                unsafe {
+                    DefSubclassProc(window, WM_PRINTCLIENT, buffered_dc.to::<WPARAM>(), (PRF_CLIENT | PRF_ERASEBKGND).to::<LPARAM>());
+                    if handle != 0 {
+                        let _ = BufferedPaintSetAlpha(handle, &raw const rect, 255);
+                    }
+                }
+            });
+            // SAFETY: ends the paint begun above.
+            unsafe { EndPaint(window, &raw const paint) };
+            0
+        }
+        WM_CHAR | WM_PASTE | WM_CUT | WM_CLEAR | WM_UNDO | WM_SETTEXT | WM_SETFOCUS | WM_KILLFOCUS | WM_LBUTTONUP => {
+            // SAFETY: lets the control update its state, then schedules an alpha-safe repaint.
+            let result = unsafe { DefSubclassProc(window, message, wparam, lparam) };
+            invalidate(window);
+            result
+        }
+        // SAFETY: passes every other message to the standard control procedure.
+        _ => unsafe { DefSubclassProc(window, message, wparam, lparam) },
+    }
+}
+
+/// Subclasses an `EDIT` or `LISTBOX` control so its client area renders opaque (alpha = 255) over DWM Mica/Acrylic.
+pub fn attach_opaque_control(window: HWND) {
+    // SAFETY: the procedure is a plain function that outlives the window.
+    unsafe { SetWindowSubclass(window, Some(opaque_control_proc), OPAQUE_CONTROL_SUBCLASS_ID, 0) };
+}
 
 unsafe extern "system" fn wheel_guard(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
     if message == WM_MOUSEWHEEL {

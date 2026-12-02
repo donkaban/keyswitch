@@ -480,6 +480,45 @@ pub fn system_settings() -> Vec<SettingSpec> {
     ]
 }
 
+/// Windows 11 22H2 build number where `DWMWA_SYSTEMBACKDROP_TYPE` (Mica / Acrylic) became available.
+pub const WINDOWS_BACKDROP_MIN_BUILD: u32 = 22_621;
+
+/// Settings window backdrop material on Windows 11 22H2 and later (`appearance.backdrop`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowBackdrop {
+    Solid,
+    Mica,
+    Acrylic,
+}
+
+/// Resolves `appearance.backdrop` for the running Windows version; falls back to `Solid` before Windows 11 22H2.
+#[must_use]
+pub fn window_backdrop(setting: &str, windows_major: u32, windows_build: u32) -> WindowBackdrop {
+    let supported = windows_major > 10 || (windows_major == 10 && windows_build >= WINDOWS_BACKDROP_MIN_BUILD);
+    if !supported {
+        return WindowBackdrop::Solid;
+    }
+    match setting {
+        "mica" => WindowBackdrop::Mica,
+        "acrylic" => WindowBackdrop::Acrylic,
+        _ => WindowBackdrop::Solid,
+    }
+}
+
+/// The Windows-only backdrop choice inserted after `appearance.theme` on Windows settings pages.
+#[must_use]
+pub fn windows_backdrop_setting() -> SettingSpec {
+    choice(
+        spec(
+            "appearance.backdrop",
+            "Фон окна",
+            "Сплошной фон, Mica (непрозрачный фон в тон обоев) или стекло (Acrylic). Mica и Acrylic работают на Windows 11 22H2 и новее.",
+            Choice,
+        ),
+        &[("solid", "Сплошной"), ("mica", "Mica"), ("acrylic", "Стекло (Acrylic)")],
+    )
+}
+
 #[must_use]
 pub fn update_settings() -> Vec<SettingSpec> {
     vec![
@@ -1071,6 +1110,7 @@ mod tests {
             rule_settings(),
             diagnostic_settings(),
             application_settings(),
+            vec![windows_backdrop_setting()],
         ];
         let mut count = 0;
         for group in &groups {
@@ -1079,7 +1119,23 @@ mod tests {
                 count += 1;
             }
         }
-        assert_eq!(count, 18 + 1 + 6 + 10 + 11 + 2 + 1 + 1 + 1);
+        assert_eq!(count, 18 + 1 + 6 + 10 + 11 + 2 + 1 + 1 + 1 + 1);
+    }
+
+    #[test]
+    fn window_backdrop_requires_windows_11_22h2_or_newer() {
+        assert_eq!(window_backdrop("mica", 6, 9_600), WindowBackdrop::Solid);
+        assert_eq!(window_backdrop("mica", 10, 19_045), WindowBackdrop::Solid);
+        assert_eq!(window_backdrop("acrylic", 10, 22_000), WindowBackdrop::Solid);
+        assert_eq!(window_backdrop("mica", 10, WINDOWS_BACKDROP_MIN_BUILD), WindowBackdrop::Mica);
+        assert_eq!(window_backdrop("acrylic", 10, 26_100), WindowBackdrop::Acrylic);
+        assert_eq!(window_backdrop("solid", 10, 26_100), WindowBackdrop::Solid);
+        assert_eq!(window_backdrop("unknown", 10, 26_100), WindowBackdrop::Solid);
+        assert_eq!(window_backdrop("mica", 11, 100), WindowBackdrop::Mica);
+        let backdrop = windows_backdrop_setting();
+        assert_eq!(control_text(&backdrop, Some(&json!("solid"))), "Сплошной");
+        assert_eq!(control_text(&backdrop, Some(&json!("mica"))), "Mica");
+        assert_eq!(control_text(&backdrop, Some(&json!("acrylic"))), "Стекло (Acrylic)");
     }
 
     #[test]

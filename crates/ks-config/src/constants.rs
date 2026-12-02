@@ -179,7 +179,7 @@ pub const DEFAULT_REMOTE_KEY_INTERVAL_MS: i64 = 15;
 /// Python's engine type (`detection.remember_retyped` acts only on a word converted, erased and typed again as first
 /// typed, which none of them does; `applications.remote_key_interval_ms` is read by the Windows backend alone), so those
 /// traces hold none of these keys and name the defaults without them (`settings_diagnostics::defaults_sha256`).
-pub const SETTINGS_SINCE_PYTHON: [&str; 7] = [
+pub const SETTINGS_SINCE_PYTHON: [&str; 8] = [
     DETECTION_LAYOUT_SWITCH_KEY.path(),
     DETECTION_CONVERT_LAST_KEY.path(),
     DETECTION_DOUBLE_TAP_CONVERTS.path(),
@@ -187,6 +187,7 @@ pub const SETTINGS_SINCE_PYTHON: [&str; 7] = [
     HINTS_SETTING,
     DETECTION_REMEMBER_RETYPED.path(),
     APPLICATIONS_REMOTE_KEY_INTERVAL_MS.path(),
+    APPEARANCE_BACKDROP.path(),
 ];
 /// Their defaults are the ones Punto Switcher has for the same commands, so a user coming from it finds them where
 /// the hands expect; none of them is taken by another hotkey here.
@@ -266,6 +267,7 @@ macro_rules! for_each_setting {
             EXCLUSIONS_APPLICATIONS, ExclusionsApplications, Vec<String>, "exclusions.applications";
             EXCLUSIONS_WORDS, ExclusionsWords, Vec<String>, "exclusions.words";
             APPEARANCE_THEME, AppearanceTheme, String, "appearance.theme";
+            APPEARANCE_BACKDROP, AppearanceBackdrop, String, "appearance.backdrop";
             APPEARANCE_SHOW_INDICATOR, AppearanceShowIndicator, bool, "appearance.show_indicator";
             APPEARANCE_INDICATOR_STYLE, AppearanceIndicatorStyle, String, "appearance.indicator_style";
             UPDATES_CHECK_AUTOMATICALLY, UpdatesCheckAutomatically, bool, "updates.check_automatically";
@@ -373,6 +375,7 @@ pub static DEFAULT_SETTINGS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
         },
         "appearance": {
             "theme": "system",
+            "backdrop": "solid",
             "show_indicator": true,
             "indicator_style": "letters",
         },
