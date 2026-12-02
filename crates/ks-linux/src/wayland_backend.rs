@@ -890,6 +890,82 @@ impl Inner {
         released
     }
 
+    fn inject_text_expansion(
+        &self,
+        erase_chars: usize,
+        text: &str,
+        boundary: Option<&KeyEvent>,
+        late: &[KeyEvent],
+    ) -> Result<i32, BackendError> {
+        let outcome = self.inject_text_expansion_inner(erase_chars, text, boundary, late);
+        let released = self.release_input();
+        outcome?;
+        released
+    }
+
+    fn inject_text_expansion_inner(
+        &self,
+        erase_chars: usize,
+        text: &str,
+        boundary: Option<&KeyEvent>,
+        late: &[KeyEvent],
+    ) -> Result<(), BackendError> {
+        let original_group = self.current_group()?;
+        let mut tables = self.typing_tables()?;
+        for table in &mut tables {
+            table.insert('\n', (i64::from(EVDEV_KEY_ENTER), false));
+            table.insert('\t', (i64::from(EVDEV_KEY_TAB), false));
+        }
+        let normalized = ks_config::snippets::normalize_newlines(text);
+        let runs = typing_runs(&normalized, &tables, i64::from(original_group))
+            .map_err(|_| failed("Символ из сокращения отсутствует в активных раскладках"))?;
+        let delete_count = erase_chars + usize::from(boundary.is_some()) + late.len();
+        let delete_inputs: Vec<NativeInput> =
+            (0..delete_count).flat_map(|_| [true, false].map(|pressed| NativeInput::synthetic(pressed, EVDEV_KEY_BACKSPACE))).collect();
+        let boundary_inputs: Vec<NativeInput> =
+            boundary.iter().flat_map(|stroke| self.stroke_inputs(stroke, true, None)).collect();
+        let late_inputs: Vec<NativeInput> =
+            late.iter().flat_map(|stroke| self.stroke_inputs(stroke, false, Some(original_group))).collect();
+        let mut known_seq = {
+            let state = self.state();
+            Some(if state.holding { state.hold_known_seq } else { state.known_seq })
+        };
+        let _inject_inner = lock(&self.inject_lock);
+        if self.state().hold_broken {
+            return Err(failed(INPUT_AHEAD_ERROR));
+        }
+        {
+            let state = self.state();
+            if state.holding && (state.pointer_epoch != state.hold_pointer_epoch || self.api.focused_window() != state.hold_window) {
+                return Err(failed("Место ввода изменилось до замены; текст не изменён"));
+            }
+        }
+        if !delete_inputs.is_empty() {
+            self.deliver_inputs(&delete_inputs, known_seq, false)?;
+            known_seq = None;
+        }
+        let mut active_group = original_group;
+        for (group, keys) in &runs {
+            let group = (*group).low::<i32>();
+            if group != active_group {
+                if known_seq.is_none() {
+                    self.switch_group_after_typing(group)?;
+                } else {
+                    self.switch_group(group)?;
+                }
+                active_group = group;
+            }
+            let inputs: Vec<NativeInput> = keys.iter().flat_map(|key| Inner::key_inputs(*key)).collect();
+            self.deliver_inputs(&inputs, known_seq, false)?;
+            known_seq = None;
+        }
+        if active_group != original_group {
+            self.switch_group_after_typing(original_group)?;
+        }
+        self.deliver_inputs(&boundary_inputs, known_seq, false)?;
+        self.deliver_inputs(&late_inputs, None, false)
+    }
+
     fn inject_correction_inner(&self, injection: &Injection<'_>) -> Result<i32, BackendError> {
         let Injection { strokes, target_group, boundary, source_group, late, trailing, kept_tail, erased, .. } = *injection;
         let group_count = self.group_count().low::<i32>();
@@ -1292,6 +1368,20 @@ impl InputBackend for WaylandBackend {
 
     fn replace_selection(&self, selected: &SelectedText, replacement: &str, final_group: Option<i32>) -> Result<bool, SelectionError> {
         self.inner.replace_selection(selected, replacement, final_group)
+    }
+
+    fn read_clipboard_text(&self) -> Option<String> {
+        crate::platform::read_clipboard_text(ks_config::constants::SNIPPET_MAX_CHARACTERS)
+    }
+
+    fn inject_text_expansion(
+        &self,
+        erase_chars: usize,
+        text: &str,
+        boundary: Option<&KeyEvent>,
+        late: &[KeyEvent],
+    ) -> Result<i32, BackendError> {
+        self.inner.inject_text_expansion(erase_chars, text, boundary, late)
     }
 
     fn input_anchor(&self) -> Option<ScreenAnchor> {

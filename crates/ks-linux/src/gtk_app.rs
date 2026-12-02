@@ -152,7 +152,10 @@ fn toast(message: &str) {
 pub fn refresh_current(page: &str) {
     with_window(|window| match page {
         "history" => window.refresh_history(),
-        "automation" => window.refresh_rules(),
+        "automation" => {
+            window.refresh_rules();
+            window.refresh_snippets();
+        }
         _ => {}
     });
 }
@@ -185,6 +188,22 @@ pub fn remove_rule(rule: &LearnedRule) {
     });
     with_window(MainWindow::refresh_rules);
     toast("Правило удалено");
+}
+
+pub fn remove_snippet(trigger: &str) {
+    with_app(|app| {
+        let _ = app.services.engine.snippets.remove(trigger);
+    });
+    with_window(MainWindow::refresh_snippets);
+    toast("Сокращение удалено");
+}
+
+pub fn clear_snippets() {
+    with_app(|app| {
+        let _ = app.services.engine.snippets.clear();
+    });
+    with_window(MainWindow::refresh_snippets);
+    toast("Сокращения удалены");
 }
 
 pub fn reset_settings() {
@@ -332,11 +351,19 @@ fn startup(application: &adw::Application, hidden: bool, no_engine: bool) {
             return;
         }
     };
+    let snippets = Arc::new(ks_config::snippets::SnippetStore::new(None));
     let desktop = new_desktop_backend();
     let hints = HintDriver::new(hints, hints_origin, hint_screen(application, &desktop));
     let models: SharedModelInfo = Arc::new(Mutex::new(ModelInfo::default()));
     let build: Build = {
-        let inner = engine_builder(settings.clone(), history.clone(), desktop.input.clone(), desktop.process_for_window.clone(), learning.clone());
+        let inner = engine_builder(
+            settings.clone(),
+            history.clone(),
+            desktop.input.clone(),
+            desktop.process_for_window.clone(),
+            learning.clone(),
+            snippets.clone(),
+        );
         let models = models.clone();
         Box::new(move || {
             let engine = inner()?;
@@ -347,7 +374,7 @@ fn startup(application: &adw::Application, hidden: bool, no_engine: bool) {
     let enabled = setting_bool(&settings, "enabled", true);
     let post_fn: Post = Arc::new(post);
     // The engine loads its models on a background thread while the window and the tray come up.
-    let engine = DeferredEngine::new(build, learning.clone(), enabled, post_fn, true);
+    let engine = DeferredEngine::with_snippets(build, learning.clone(), snippets.clone(), enabled, post_fn, true);
     let manager = UpdateManager::with_opener(VERSION, ks_config::history::data_dir().join("updates"), Arc::new(crate::http_curl::CurlOpener)).expect("the program's own version is a version");
     let closing = manager.clone();
     let (updates, close_updates): (Arc<dyn UpdateController>, Box<dyn Fn()>) = (Arc::new(manager), Box::new(move || closing.close()));
@@ -419,6 +446,7 @@ fn startup(application: &adw::Application, hidden: bool, no_engine: bool) {
         });
     }));
     history.subscribe(Arc::new(|| post_app(|app| app.with_window(MainWindow::refresh_history))));
+    snippets.subscribe(Arc::new(|| post_app(|app| app.with_window(MainWindow::refresh_snippets))));
     updates.subscribe(Arc::new(|snapshot: &UpdateSnapshot| {
         let snapshot = snapshot.clone();
         post_app(move |app| app.apply_update_snapshot(&snapshot));

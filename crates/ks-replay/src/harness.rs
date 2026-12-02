@@ -129,6 +129,8 @@ struct EditorState {
     stall: Duration,
     unconfirmed: bool,
     both_shifts_taken: bool,
+    clipboard: Option<String>,
+    sensitive: bool,
 }
 
 /// A correction the editor received: where it happened and what it did (`TracedEditor.corrections`).
@@ -158,7 +160,7 @@ impl Backend {
     #[must_use]
     pub fn new(application: &str, group: i32, text: Vec<char>) -> Backend {
         let caret = text.len();
-        Backend { state: Mutex::new(EditorState { text, caret, group, window: 1, application: application.to_owned(), enter: None, delivered: None, corrections: Vec::new(), record_corrections: true, serial: 0, failing: false, panicking: false, swallows: SWALLOWS.load(Ordering::Relaxed), selection: None, own: false, key_window: None, release_fails: false, stall: Duration::ZERO, unconfirmed: false, both_shifts_taken: false }) }
+        Backend { state: Mutex::new(EditorState { text, caret, group, window: 1, application: application.to_owned(), enter: None, delivered: None, corrections: Vec::new(), record_corrections: true, serial: 0, failing: false, panicking: false, swallows: SWALLOWS.load(Ordering::Relaxed), selection: None, own: false, key_window: None, release_fails: false, stall: Duration::ZERO, unconfirmed: false, both_shifts_taken: false, clipboard: None, sensitive: false }) }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, EditorState> {
@@ -266,6 +268,14 @@ impl Backend {
     /// The keyboard settings of the system answer both Shifts themselves (`InputBackend::system_takes_both_shifts`).
     pub fn set_both_shifts_taken(&self, taken: bool) {
         self.lock().both_shifts_taken = taken;
+    }
+
+    pub fn set_clipboard(&self, clipboard: Option<&str>) {
+        self.lock().clipboard = clipboard.map(str::to_owned);
+    }
+
+    pub fn set_sensitive(&self, sensitive: bool) {
+        self.lock().sensitive = sensitive;
     }
 
     /// `text[start:stop]`.
@@ -608,6 +618,54 @@ impl InputBackend for Backend {
     fn erases_any_length(&self) -> bool {
         false
     }
+
+    fn read_clipboard_text(&self) -> Option<String> {
+        self.lock().clipboard.clone()
+    }
+
+    fn inject_text_expansion(
+        &self,
+        erase_chars: usize,
+        text: &str,
+        boundary: Option<&KeyEvent>,
+        late: &[KeyEvent],
+    ) -> Result<i32, BackendError> {
+        let mut state = self.lock();
+        if state.failing {
+            return Err(BackendError::Failed("the window is gone".to_owned()));
+        }
+        let (initial_text, initial_group, initial_caret): (String, i32, usize) = (state.text.iter().collect(), state.group, state.caret);
+        let count = erase_chars + usize::from(boundary.is_some()) + late.len();
+        if state.caret < count {
+            return Err(BackendError::Failed("Expansion attempted to erase text outside the word".to_owned()));
+        }
+        let start = state.caret - count;
+        let mut replacement = text.to_owned();
+        if let Some(boundary) = boundary {
+            replacement.push_str(&boundary.character);
+        }
+        let group = state.group;
+        for stroke in late {
+            replacement.push_str(stroke.character_for(group));
+        }
+        let added: Vec<char> = replacement.chars().collect();
+        let caret = state.caret;
+        state.text.splice(start..caret, added.iter().copied());
+        state.caret = start + added.len();
+        let (event, after, actual_group, caret_after) = (state.serial, state.text.iter().collect(), state.group, state.caret);
+        state.corrections.push(Correction {
+            event,
+            before: initial_text,
+            after,
+            source_group: initial_group,
+            target_group: initial_group,
+            actual_group,
+            caret_before: initial_caret,
+            caret_after,
+            kind: "snippet",
+        });
+        Ok(0)
+    }
 }
 
 /// The field as UI Automation reads it: the text before and after the caret.
@@ -624,12 +682,13 @@ impl FieldReader for CaretReader {
         field.before = state.text[before_start..state.caret].iter().collect();
         field.after = state.text[state.caret..after_end].iter().collect();
         field.role = FieldRole::Text;
+        field.sensitive = state.sensitive;
         "uia".clone_into(&mut field.source);
         Some(field)
     }
 
     fn sensitive(&self, _application: &str, _window: i64) -> Option<bool> {
-        Some(false)
+        Some(self.backend.lock().sensitive)
     }
 
     fn status(&self) -> String {

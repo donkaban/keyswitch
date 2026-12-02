@@ -11,7 +11,7 @@ use ks_engine::LearningPrompt;
 use ks_engine::engine::{Hotkey, single_key_conflict};
 use ks_engine::rule_editor::{RuleDraft, build_rule, draft_from_prompt, layout_hint, prompt_word_line};
 use ks_ui::hints::{HintView, Place};
-use ks_ui::windows_ui_model::{hotkey_problem_text, is_hotkey_setting, settings_window_title, SettingSpec, truthy, ControlKind, control_text, choice_value, parse_number, status_line, string_list, history_row, learning_count_text, rule_row, catalog_label, autocorrection_settings, trigger_settings, application_settings, manual_switch_settings, hotkey_settings, system_settings, diagnostic_settings, rule_settings, update_view};
+use ks_ui::windows_ui_model::{hotkey_problem_text, is_hotkey_setting, settings_window_title, SNIPPET_TEMPLATE_HINT, SettingSpec, truthy, ControlKind, control_text, choice_value, parse_number, status_line, string_list, history_row, learning_count_text, rule_row, snippet_count_text, snippet_row, snippet_settings, catalog_label, autocorrection_settings, trigger_settings, application_settings, manual_switch_settings, hotkey_settings, system_settings, diagnostic_settings, rule_settings, update_view};
 use ks_updates::UpdateSnapshot;
 use objc2::encode::{Encode, Encoding, RefEncode};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
@@ -105,6 +105,9 @@ const ACTION_CHECK_UPDATES: isize = 11;
 const ACTION_INSTALL_UPDATE: isize = 12;
 const ACTION_ADD_RULE: isize = 4;
 const ACTION_CLEAR_RULES: isize = 5;
+const ACTION_SAVE_SNIPPET: isize = 13;
+const ACTION_REMOVE_SNIPPET: isize = 14;
+const ACTION_CLEAR_SNIPPETS: isize = 15;
 const ACTION_OPEN_LOGS: isize = 6;
 const ACTION_RESET_SETTINGS: isize = 7;
 const ACTION_QUIT: isize = 8;
@@ -124,6 +127,9 @@ struct Ui {
     words: Id,
     history: Id,
     rules: Id,
+    snippets: Id,
+    snippet_trigger: Id,
+    snippet_replacement: Id,
     prompt: Id,
     prompt_text: Id,
     pages: Vec<PageView>,
@@ -497,6 +503,47 @@ impl Ui {
         set_area(self.rules, &lines.join("\n"));
     }
 
+    fn refresh_snippets(&self) {
+        let snippets = self.services.engine.snippets.list();
+        let mut lines = vec![snippet_count_text(snippets.len())];
+        lines.extend(snippets.iter().map(|snippet| snippet_row(snippet).join("  →  ")));
+        set_area(self.snippets, &lines.join("\n"));
+    }
+
+    fn save_snippet(&self) {
+        let trigger = objc2::rc::autoreleasepool(|_| {
+            // SAFETY: message on the main thread to a live text field of this window.
+            let value: Id = unsafe { msg_send![self.snippet_trigger, stringValue] };
+            text_of(value)
+        });
+        let replacement = area_text(self.snippet_replacement);
+        match self.services.engine.snippets.upsert(&trigger, &replacement, true) {
+            Ok(_) => {
+                objc2::rc::autoreleasepool(|_| {
+                    // SAFETY: message on the main thread to a live text field of this window.
+                    unsafe {
+                        let _: () = msg_send![self.snippet_trigger, setStringValue: string("")];
+                    }
+                });
+                set_area(self.snippet_replacement, "");
+                self.refresh_snippets();
+            }
+            Err(error) => alert_later(error.to_string()),
+        }
+    }
+
+    fn remove_snippet(&self) {
+        let trigger = objc2::rc::autoreleasepool(|_| {
+            // SAFETY: message on the main thread to a live text field of this window.
+            let value: Id = unsafe { msg_send![self.snippet_trigger, stringValue] };
+            text_of(value)
+        });
+        if !trigger.trim().is_empty() {
+            let _ = self.services.engine.snippets.remove(&trigger);
+            self.refresh_snippets();
+        }
+    }
+
 
     /// The installed programs, read once when the window is first shown.
     fn load_catalog(&mut self) {
@@ -714,6 +761,18 @@ fn action(tag: isize) {
                 ui.refresh_rules();
             });
         }
+        ACTION_SAVE_SNIPPET => {
+            with_ui(|ui| ui.save_snippet());
+        }
+        ACTION_REMOVE_SNIPPET => {
+            with_ui(|ui| ui.remove_snippet());
+        }
+        ACTION_CLEAR_SNIPPETS => {
+            with_ui(|ui| {
+                let _ = ui.services.engine.snippets.clear();
+                ui.refresh_snippets();
+            });
+        }
         ACTION_OPEN_LOGS => {
             let _ = open_path(&data_dir().display().to_string());
         }
@@ -759,6 +818,9 @@ pub fn create(services: Arc<Services>) {
                 words: std::ptr::null_mut(),
                 history: std::ptr::null_mut(),
                 rules: std::ptr::null_mut(),
+                snippets: std::ptr::null_mut(),
+                snippet_trigger: std::ptr::null_mut(),
+                snippet_replacement: std::ptr::null_mut(),
                 prompt: std::ptr::null_mut(),
                 prompt_text: std::ptr::null_mut(),
                 pages: Vec::new(),
@@ -885,6 +947,26 @@ fn build_page(ui: &mut Ui, identifier: &str, page: Id) -> f64 {
             button(page, target, "Удалить все", ACTION_CLEAR_RULES, MARGIN + 150.0, y, 140.0);
             y += 40.0;
             y = ui.add_specs(page, &rule_settings(), y);
+            y = ui.add_specs(page, &snippet_settings(), y);
+            y += label(page, "Сокращения (расширитель текста)", y, false) + 4.0;
+            ui.snippets = text_area(page, y, 100.0, false);
+            y += 110.0;
+            // SAFETY: messages on the main thread; the text field stays alive as a subview of the page.
+            let trigger_field: Id = unsafe {
+                let field: Id = msg_send![class!(NSTextField), textFieldWithString: string("")];
+                let _: () = msg_send![field, setPlaceholderString: string("Сокращение, например ;sig")];
+                let _: () = msg_send![field, setFrame: rect(MARGIN, y, 220.0, 24.0)];
+                add(page, field);
+                field
+            };
+            ui.snippet_trigger = trigger_field;
+            button(page, target, "Сохранить", ACTION_SAVE_SNIPPET, MARGIN + 230.0, y - 2.0, 110.0);
+            button(page, target, "Удалить", ACTION_REMOVE_SNIPPET, MARGIN + 350.0, y - 2.0, 100.0);
+            button(page, target, "Удалить все", ACTION_CLEAR_SNIPPETS, MARGIN + 460.0, y - 2.0, 120.0);
+            y += 34.0;
+            ui.snippet_replacement = text_area(page, y, 80.0, true);
+            y += 86.0;
+            y += label(page, SNIPPET_TEMPLATE_HINT, y, true) + 12.0;
             y = ui.add_specs(page, &diagnostic_settings(), y);
             button(page, target, "Открыть папку журнала", ACTION_OPEN_LOGS, MARGIN, y, 200.0);
             button(page, target, "Сбросить настройки", ACTION_RESET_SETTINGS, MARGIN + 210.0, y, 180.0);
@@ -921,6 +1003,7 @@ pub fn show(page: Option<&'static str>) {
         ui.refresh_status();
         ui.refresh_history();
         ui.refresh_rules();
+        ui.refresh_snippets();
         ui.load_catalog();
         !was_visible
     });
@@ -1027,6 +1110,10 @@ pub fn apply_setting(path: &str, value: &Value) {
 
 pub fn refresh_history() {
     with_ui(|ui| ui.refresh_history());
+}
+
+pub fn refresh_snippets() {
+    with_ui(|ui| ui.refresh_snippets());
 }
 
 /// The Updates page shows what the update manager says now.

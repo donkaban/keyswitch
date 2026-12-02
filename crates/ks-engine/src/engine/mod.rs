@@ -42,6 +42,7 @@ use ks_config::config::SettingsStore;
 use ks_config::history::HistoryStore;
 use ks_config::learning::LearningStore;
 use ks_config::personal_words::PersonalWords;
+use ks_config::snippets::SnippetStore;
 use ks_config::pycompat::truthy;
 use ks_context::{ContextPolicy, ContextResult, KeyTemplates, TermTables, TypoCorrector, VersionedPrefixModel};
 use ks_lang::boundary_policy::BoundaryPolicy;
@@ -97,6 +98,7 @@ pub struct EngineCore {
     pub backend: Arc<dyn InputBackend>,
     pub backend_label: String,
     pub learning: Arc<LearningStore>,
+    pub snippets: Arc<SnippetStore>,
     pub context_policy: ContextPolicy,
     pub platform_reader: Option<Arc<crate::context_access::PlatformFieldReader>>,
     pub resource_dir: PathBuf,
@@ -318,6 +320,7 @@ impl EngineCore {
             backend,
             backend_label,
             learning,
+            snippets: Arc::new(SnippetStore::in_memory()),
             context_policy,
             platform_reader,
             resource_dir,

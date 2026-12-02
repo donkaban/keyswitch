@@ -29,6 +29,10 @@ pub const LEGACY_RULE_CONFIRMATIONS_REQUIRED: i64 = 2;
 pub const SETTINGS_FILE_NAME: &str = "config.json";
 pub const HISTORY_FILE_NAME: &str = "history.jsonl";
 pub const LEARNING_FILE_NAME: &str = "learning.json";
+pub const SNIPPETS_FILE_NAME: &str = "snippets.json";
+pub const SNIPPETS_STORE_SCHEMA_VERSION: i64 = 1;
+/// Maximum length of a single text snippet expansion in Unicode scalar values.
+pub const SNIPPET_MAX_CHARACTERS: usize = 4096;
 pub const PERSONAL_WORDS_FILE_NAME: &str = "personal-words.json";
 /// What the one-time hints remember (`ks_ui::hints`): the version that ran last and the hints already shown. It is
 /// not a setting, so a reset of the settings shows none of them again.
@@ -179,12 +183,13 @@ pub const DEFAULT_REMOTE_KEY_INTERVAL_MS: i64 = 15;
 /// Python's engine type (`detection.remember_retyped` acts only on a word converted, erased and typed again as first
 /// typed, which none of them does; `applications.remote_key_interval_ms` is read by the Windows backend alone), so those
 /// traces hold none of these keys and name the defaults without them (`settings_diagnostics::defaults_sha256`).
-pub const SETTINGS_SINCE_PYTHON: [&str; 7] = [
+pub const SETTINGS_SINCE_PYTHON: [&str; 8] = [
     DETECTION_LAYOUT_SWITCH_KEY.path(),
     DETECTION_CONVERT_LAST_KEY.path(),
     DETECTION_DOUBLE_TAP_CONVERTS.path(),
     DETECTION_BOTH_SHIFTS_TOGGLE.path(),
     HINTS_SETTING,
+    GENERAL_SNIPPETS.path(),
     DETECTION_REMEMBER_RETYPED.path(),
     APPLICATIONS_REMOTE_KEY_INTERVAL_MS.path(),
 ];
@@ -224,6 +229,7 @@ macro_rules! for_each_setting {
             GENERAL_SOUND, GeneralSound, bool, "general.sound";
             GENERAL_KEEP_HISTORY, GeneralKeepHistory, bool, "general.keep_history";
             GENERAL_HINTS, GeneralHints, bool, "general.hints";
+            GENERAL_SNIPPETS, GeneralSnippets, bool, "general.snippets";
             DETECTION_LAYOUTS, DetectionLayouts, Vec<String>, "detection.layouts";
             DETECTION_LANGUAGE_MODELS, DetectionLanguageModels, Vec<String>, "detection.language_models";
             DETECTION_MINIMUM_LENGTH, DetectionMinimumLength, i64, "detection.minimum_length";
@@ -305,6 +311,8 @@ pub static DEFAULT_SETTINGS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
             "keep_history": true,
             // The one-time hints at the caret, the tray icon and in the settings window (HINTS_SETTING).
             "hints": true,
+            // Text expander: configured abbreviations expand into single- or multi-line templates.
+            "snippets": true,
         },
         "detection": {
             "layouts": ["us", "ru"],

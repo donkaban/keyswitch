@@ -40,6 +40,7 @@ impl ModelReport {
 pub struct KeySwitchEngine {
     pub shared: Arc<Shared>,
     learning: Arc<LearningStore>,
+    pub snippets: Arc<SnippetStore>,
     personal: Arc<PersonalWords>,
     backend_label: String,
     models: ModelReport,
@@ -131,12 +132,26 @@ impl KeySwitchEngine {
         KeySwitchEngine {
             shared: core.shared.clone(),
             learning: core.learning.clone(),
+            snippets: core.snippets.clone(),
             personal: core.personal.clone(),
             backend_label: core.backend_label.clone(),
             models: ModelReport::of(&core),
             core: Mutex::new(Some(core)),
             worker: Mutex::new(None),
         }
+    }
+
+    /// Attaches a shared text-snippet store before the worker starts.
+    #[must_use]
+    pub fn with_snippets(mut self, snippets: Arc<SnippetStore>) -> KeySwitchEngine {
+        self.core
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+            .expect("engine not started")
+            .snippets = snippets.clone();
+        self.snippets = snippets;
+        self
     }
 
     /// What the engine has of its models, whether or not its worker runs.

@@ -878,6 +878,100 @@ impl Shared {
         outcome.map(|()| 0)
     }
 
+    fn inject_text_expansion(
+        &self,
+        erase_chars: usize,
+        text: &str,
+        boundary: Option<&KeyEvent>,
+        late: &[KeyEvent],
+    ) -> Result<i32, X11Error> {
+        const RETURN_KEYSYM: u32 = 0xff0d;
+        const TAB_KEYSYM: u32 = 0xff09;
+        let Some(api) = self.api() else { return Err(failed("X11 backend не запущен")) };
+        let Some(keyboard_state) = api.xkb_state() else {
+            return Err(failed("Не удалось прочитать состояние клавиатуры перед подстановкой"));
+        };
+        let caps_lock = u32::from(keyboard_state.locked_mods) & LOCK_MASK != 0;
+        let original_group = i32::from(keyboard_state.group);
+        let backspace_keycode = api.keycode_for_keysym(BACKSPACE_KEYSYM);
+        let shift_keycode = api.keycode_for_keysym(SHIFT_L_KEYSYM);
+        if backspace_keycode == 0 || shift_keycode == 0 {
+            return Err(failed("X-сервер не вернул keycode для BackSpace/Shift"));
+        }
+        let return_keycode = api.keycode_for_keysym(RETURN_KEYSYM);
+        let tab_keycode = api.keycode_for_keysym(TAB_KEYSYM);
+        let mut tables = self.typing_tables(&*api);
+        for table in &mut tables {
+            if return_keycode != 0 {
+                table.insert('\n', (i64::from(return_keycode), false));
+            }
+            if tab_keycode != 0 {
+                table.insert('\t', (i64::from(tab_keycode), false));
+            }
+        }
+        let normalized = ks_config::snippets::normalize_newlines(text);
+        let planned_runs = typing_runs(&normalized, &tables, i64::from(original_group))
+            .map_err(|_| failed("Символ из сокращения отсутствует в активных раскладках"))?;
+        let tap = |target: &mut Vec<(bool, u8)>, keycode: u8, with_shift: bool| {
+            if with_shift {
+                target.push((true, shift_keycode));
+            }
+            target.push((true, keycode));
+            target.push((false, keycode));
+            if with_shift {
+                target.push((false, shift_keycode));
+            }
+        };
+        let delete_count = erase_chars + usize::from(boundary.is_some()) + late.len();
+        let mut delete_events: Vec<(bool, u8)> = Vec::new();
+        for _ in 0..delete_count {
+            tap(&mut delete_events, backspace_keycode, false);
+        }
+        let mut runs: Vec<(i32, Vec<(bool, u8)>)> = Vec::new();
+        let mut characters = normalized.chars();
+        for (group, keys) in planned_runs {
+            let mut events: Vec<(bool, u8)> = Vec::new();
+            for ((keycode, shifted), character) in keys.into_iter().zip(characters.by_ref()) {
+                let with_shift = shifted ^ (pystr::isalpha(&character.to_string()) && caps_lock);
+                tap(&mut events, keycode.low::<u8>(), with_shift);
+            }
+            runs.push((group.low::<i32>(), events));
+        }
+        let shifted = |stroke: &KeyEvent, group: i32| -> bool {
+            stroke.shift() ^ (pystr::isalpha(stroke.character_for(group)) && stroke.caps_lock() != caps_lock)
+        };
+        let mut boundary_events: Vec<(bool, u8)> = Vec::new();
+        if let Some(boundary) = boundary {
+            tap(&mut boundary_events, boundary.keycode.low::<u8>(), shifted(boundary, original_group));
+        }
+        let mut late_events: Vec<(bool, u8)> = Vec::new();
+        for stroke in late {
+            tap(&mut late_events, stroke.keycode.low::<u8>(), shifted(stroke, original_group));
+        }
+        let typed: Vec<(bool, u8)> = runs.iter().flat_map(|(_, events)| events.iter().copied()).collect();
+        let _inject_inner = lock(&self.inject_lock);
+        self.expect(&[&delete_events, &typed, &boundary_events]);
+        api.grab_control(true);
+        let outcome = (|| -> Result<(), X11Error> {
+            self.fake(&*api, &delete_events)?;
+            for (group, events) in &runs {
+                self.lock_to(&*api, *group, "Не удалось включить XKB-группу ")?;
+                self.fake(&*api, events)?;
+            }
+            self.lock_to(&*api, original_group, "Не удалось восстановить XKB-группу ")?;
+            self.fake(&*api, &boundary_events)?;
+            self.fake(&*api, &late_events)?;
+            api.sync();
+            Ok(())
+        })();
+        if outcome.is_err() {
+            self.forget_expected();
+        }
+        api.grab_control(false);
+        api.flush();
+        outcome.map(|()| 0)
+    }
+
     fn read_selection(&self, application: &str, window: i64, process: ProcessForWindow) -> Result<SelectedText, SelectionError> {
         let mut source = lock(&self.selection_source);
         if source.is_none() {
@@ -1045,6 +1139,20 @@ impl InputBackend for X11Backend {
     /// is selected back with Shift+Left, and the group is left in `final_group` or where it was.
     fn replace_selection(&self, selected: &SelectedText, replacement: &str, final_group: Option<i32>) -> Result<bool, SelectionError> {
         self.shared.replace_selection(selected, replacement, final_group)
+    }
+
+    fn read_clipboard_text(&self) -> Option<String> {
+        crate::platform::read_clipboard_text(ks_config::constants::SNIPPET_MAX_CHARACTERS)
+    }
+
+    fn inject_text_expansion(
+        &self,
+        erase_chars: usize,
+        text: &str,
+        boundary: Option<&KeyEvent>,
+        late: &[KeyEvent],
+    ) -> Result<i32, BackendError> {
+        self.shared.inject_text_expansion(erase_chars, text, boundary, late)
     }
 
     fn input_anchor(&self) -> Option<ScreenAnchor> {

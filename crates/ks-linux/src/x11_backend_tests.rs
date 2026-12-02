@@ -1263,3 +1263,72 @@ fn a_selection_is_read_and_written_as_far_as_the_server_lets_it() {
     assert!(backend.replace_selection(&selected, "a", None).is_err());
     assert_eq!(expected_len(&backend), 0);
 }
+
+#[test]
+fn text_expansion_erases_types_multiline_mixed_layouts_and_handles_errors() {
+    // Not started.
+    let closed = Fake::new();
+    let unstarted = closed.backend();
+    assert!(unstarted.inject_text_expansion(2, "a", None, &[]).is_err());
+    let _ = unstarted.read_clipboard_text();
+
+    let fake = Fake::new();
+    let backend = opened(&fake);
+    // Missing keyboard state and missing BackSpace/Shift keycodes.
+    fake.with(|state| state.no_keyboard_state = true);
+    assert!(backend.inject_text_expansion(1, "a", None, &[]).is_err());
+    fake.with(|state| {
+        state.no_keyboard_state = false;
+        state.missing_keysyms = vec![BACKSPACE_KEYSYM];
+    });
+    assert!(backend.inject_text_expansion(1, "a", None, &[]).is_err());
+    fake.with(|state| state.missing_keysyms = vec![SHIFT_L_KEYSYM]);
+    assert!(backend.inject_text_expansion(1, "a", None, &[]).is_err());
+    // Missing Return/Tab keycodes still allows plain single-line text.
+    fake.with(|state| state.missing_keysyms = vec![0xff0d, 0xff09]);
+    assert_eq!(backend.inject_text_expansion(1, "a", None, &[]), Ok(0));
+    fake.with(|state| state.missing_keysyms.clear());
+
+    // Untypable symbol is refused cleanly.
+    assert!(backend.inject_text_expansion(1, "€", None, &[]).is_err());
+
+    // Multi-line mixed EN+RU with Shift, Caps Lock, boundary, and late key.
+    let boundary = KeyEvent {
+        pressed: true,
+        keycode: u32::from(SPACE),
+        key_name: "space".to_owned(),
+        character: " ".to_owned(),
+        characters: vec![" ".to_owned(), " ".to_owned()],
+        group: 0,
+        ..KeyEvent::default()
+    };
+    let late = [KeyEvent {
+        pressed: true,
+        keycode: u32::from(A),
+        key_name: "a".to_owned(),
+        character: "a".to_owned(),
+        characters: vec!["a".to_owned(), "ф".to_owned()],
+        group: 0,
+        ..KeyEvent::default()
+    }];
+    fake.with(|state| {
+        state.calls.clear();
+        state.locked_mods = u8::try_from(LOCK_MASK).unwrap();
+    });
+    assert_eq!(backend.inject_text_expansion(2, "A\n\tф", Some(&boundary), &late), Ok(0));
+    let calls = fake.calls();
+    assert!(calls.contains(&Call::Fake(true, BACKSPACE)));
+    assert!(calls.contains(&Call::Fake(true, RETURN)));
+    assert!(calls.contains(&Call::Fake(true, TAB)));
+    assert!(calls.contains(&Call::Lock(1)));
+    assert!(calls.contains(&Call::Lock(0)));
+    fake.with(|state| state.locked_mods = 0);
+
+    // A fake failure clears expected queue.
+    fake.with(|state| {
+        state.fakes_seen = 0;
+        state.fail_fake = Some(0);
+    });
+    assert!(backend.inject_text_expansion(1, "a", None, &[]).is_err());
+    assert_eq!(expected_len(&backend), 0);
+}

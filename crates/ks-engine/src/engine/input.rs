@@ -475,7 +475,7 @@ impl EngineCore {
         }
         if Self::is_layout_letter(&event) {
             self.last_committed_stale = true;
-            if !pystr::isalpha(&event.character) && self.ambiguous_key_is_boundary(&event)? {
+            if !pystr::isalpha(&event.character) && !self.snippet_prefix_continues(&event) && self.ambiguous_key_is_boundary(&event)? {
                 self.commit_word(&event)?;
                 return Ok(());
             }
@@ -503,6 +503,14 @@ impl EngineCore {
             return Ok(());
         }
         if Self::is_boundary(&event) {
+            if self.snippet_prefix_continues(&event) {
+                if self.strokes.is_empty() {
+                    self.source_group = i64::from(event.group);
+                }
+                self.strokes.push(event.clone());
+                self.mark_word_activity();
+                return Ok(());
+            }
             if self.strokes.is_empty() && event.character == "-" {
                 self.source_group = i64::from(event.group);
                 self.strokes.push(event.clone());

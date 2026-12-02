@@ -8,11 +8,12 @@ use std::sync::{Mutex, PoisonError};
 
 use ks_config::app_quirks::MENTION_HEADS;
 use ks_config::constants::{
-    DETECTION_BOTH_SHIFTS_TOGGLE, DETECTION_CONVERT_LAST_KEY, DETECTION_DOUBLE_TAP_CONVERTS, DETECTION_REMEMBER_RETYPED, HINTS_SETTING, HOTKEYS_CONVERT_LAST,
+    DETECTION_BOTH_SHIFTS_TOGGLE, DETECTION_CONVERT_LAST_KEY, DETECTION_DOUBLE_TAP_CONVERTS, DETECTION_REMEMBER_RETYPED, GENERAL_SNIPPETS, HINTS_SETTING, HOTKEYS_CONVERT_LAST,
 };
 use ks_config::history::HistoryEntry;
 use ks_config::learning::LearnedRule;
 use ks_config::logsetup::LogStatus;
+use ks_config::snippets::Snippet;
 use ks_context::constants::PREFIX_MAX_CHARACTERS;
 use ks_context::typo_correction::{
     CORRECT_TYPOS_ENGLISH_DESCRIPTION, CORRECT_TYPOS_ENGLISH_TITLE, CORRECT_TYPOS_TITLE, correct_typos_description,
@@ -501,6 +502,21 @@ pub fn update_settings() -> Vec<SettingSpec> {
     ]
 }
 
+/// Hint shown next to the snippet template field explaining supported placeholders.
+pub const SNIPPET_TEMPLATE_HINT: &str =
+    "Подстановки: {date} (ДД.ММ.ГГГГ), {date:YYYY-MM-DD}, {time}, {datetime}, {clipboard}. Перенос строки — Enter.";
+
+/// Shown with the text expander snippets list.
+#[must_use]
+pub fn snippet_settings() -> Vec<SettingSpec> {
+    vec![spec(
+        GENERAL_SNIPPETS.path(),
+        "Раскрывать сокращения",
+        "Заменять заданные сокращения на текст (в том числе в несколько строк) с подстановкой даты и буфера обмена.",
+        Bool,
+    )]
+}
+
 /// Shown with the list of switching rules.
 #[must_use]
 pub fn rule_settings() -> Vec<SettingSpec> {
@@ -726,6 +742,30 @@ pub fn rule_row(rule: &LearnedRule) -> [String; 4] {
 #[must_use]
 pub fn learning_count_text(count: usize) -> String {
     if count > 0 { format!("Правил: {count}") } else { "Правил пока нет".to_owned() }
+}
+
+#[must_use]
+pub fn snippet_count_text(count: usize) -> String {
+    if count > 0 { format!("Сокращений: {count}") } else { "Сокращений пока нет".to_owned() }
+}
+
+/// Single-line preview of a possibly multi-line snippet replacement.
+#[must_use]
+pub fn snippet_preview(replacement: &str) -> String {
+    const LIMIT: usize = 60;
+    let single = replacement.replace("\r\n", "\n").replace('\r', "\n").replace('\n', " ↵ ");
+    if single.chars().count() > LIMIT {
+        let head: String = single.chars().take(LIMIT - 1).collect();
+        format!("{head}…")
+    } else {
+        single
+    }
+}
+
+/// A row of the snippets list: trigger and single-line preview of its replacement.
+#[must_use]
+pub fn snippet_row(snippet: &Snippet) -> [String; 2] {
+    [snippet.trigger.clone(), snippet_preview(&snippet.replacement)]
 }
 
 /// `_refresh_log_state`: whether the journal is really being written, and how large. `status` is `log_status()`.
@@ -1069,6 +1109,7 @@ mod tests {
             system_settings(),
             update_settings(),
             rule_settings(),
+            snippet_settings(),
             diagnostic_settings(),
             application_settings(),
         ];
@@ -1079,7 +1120,19 @@ mod tests {
                 count += 1;
             }
         }
-        assert_eq!(count, 18 + 1 + 6 + 10 + 11 + 2 + 1 + 1 + 1);
+        assert_eq!(count, 18 + 1 + 6 + 10 + 11 + 2 + 1 + 1 + 1 + 1);
+    }
+
+    #[test]
+    fn snippet_helpers_format_counts_and_multiline_previews() {
+        assert_eq!(snippet_count_text(0), "Сокращений пока нет");
+        assert_eq!(snippet_count_text(2), "Сокращений: 2");
+        assert_eq!(snippet_preview("Строка 1\nСтрока 2"), "Строка 1 ↵ Строка 2");
+        let long = "а".repeat(80);
+        let truncated = snippet_preview(&long);
+        assert!(truncated.ends_with('…') && truncated.chars().count() == 60);
+        let row = snippet_row(&Snippet::new(";sig", "С уважением,\nКоманда"));
+        assert_eq!(row, [";sig".to_owned(), "С уважением, ↵ Команда".to_owned()]);
     }
 
     #[test]

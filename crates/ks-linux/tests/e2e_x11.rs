@@ -110,7 +110,7 @@ fn scenario(folder: &std::path::Path) -> Result<(), String> {
     let backend = new_backend();
     let group_backend = backend.clone();
     let group = move || group_backend.current_group().unwrap_or(-1);
-    let engine: Arc<KeySwitchEngine> = Arc::new(engine_builder(settings.clone(), history.clone(), backend.clone(), backend.process_for_window(), learning.clone())().map_err(|error| error.to_string())?);
+    let engine: Arc<KeySwitchEngine> = Arc::new(engine_builder(settings.clone(), history.clone(), backend.clone(), backend.process_for_window(), learning.clone(), Arc::new(ks_config::snippets::SnippetStore::in_memory()))().map_err(|error| error.to_string())?);
     let modes: Arc<Mutex<Vec<String>>> = Arc::default();
     {
         let modes = modes.clone();

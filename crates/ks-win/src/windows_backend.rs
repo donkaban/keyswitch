@@ -857,6 +857,20 @@ impl InputBackend for WindowsBackend {
     fn keep_window_inactive(&self, window: i64) -> bool {
         self.inner.api.keep_window_inactive(window)
     }
+
+    fn read_clipboard_text(&self) -> Option<String> {
+        self.inner.api.selection_api().and_then(|api| api.clipboard_text(ks_config::constants::SNIPPET_MAX_CHARACTERS))
+    }
+
+    fn inject_text_expansion(
+        &self,
+        erase_chars: usize,
+        text: &str,
+        boundary: Option<&KeyEvent>,
+        late: &[KeyEvent],
+    ) -> Result<i32, BackendError> {
+        self.inner.inject_text_expansion(erase_chars, text, boundary, late)
+    }
 }
 
 impl Inner {
@@ -1762,6 +1776,83 @@ impl Inner {
         // In the Python this runs in a `finally`: its failure takes the place of the outcome above.
         self.release_input()?;
         result
+    }
+
+    fn inject_text_expansion(
+        &self,
+        erase_chars: usize,
+        text: &str,
+        boundary: Option<&KeyEvent>,
+        late: &[KeyEvent],
+    ) -> Result<i32, WindowsBackendError> {
+        let result = self.inject_text_expansion_inner(erase_chars, text, boundary, late);
+        self.release_input()?;
+        result
+    }
+
+    fn inject_text_expansion_inner(
+        &self,
+        erase_chars: usize,
+        text: &str,
+        boundary: Option<&KeyEvent>,
+        late: &[KeyEvent],
+    ) -> Result<i32, WindowsBackendError> {
+        if boundary.into_iter().chain(late).any(|stroke| stroke.keycode == 0) {
+            return Err(failed("У клавиши нет скан-кода, набрать её заново нельзя; текст не изменён"));
+        }
+        let delete_count = erase_chars + usize::from(boundary.is_some()) + late.len();
+        let mut batch: Vec<Vec<NativeInput>> =
+            (0..delete_count).map(|_| vec![NativeInput::key(true, VK_BACK), NativeInput::key(false, VK_BACK)]).collect();
+        for character in text.chars() {
+            match character {
+                '\r' => {}
+                '\n' => batch.push(vec![NativeInput::key(true, VK_RETURN), NativeInput::key(false, VK_RETURN)]),
+                '\t' => batch.push(vec![NativeInput::key(true, VK_TAB), NativeInput::key(false, VK_TAB)]),
+                other => {
+                    let mut buffer = [0u16; 2];
+                    let units: Vec<NativeInput> = other
+                        .encode_utf16(&mut buffer)
+                        .iter()
+                        .flat_map(|&unit| {
+                            [true, false].map(|pressed| NativeInput { scan_code: u32::from(unit), unicode: true, ..NativeInput::new(pressed) })
+                        })
+                        .collect();
+                    batch.push(units);
+                }
+            }
+        }
+        batch.extend(self.strokes_inputs(boundary.into_iter(), true, None));
+        let late_inputs = self.strokes_inputs(late.iter(), false, None);
+        let pace = self.typing_pace();
+        self.typed_key_by_key.store(pace.is_some(), Ordering::Relaxed);
+        let mut failure: Option<WindowsBackendError> = None;
+        let held_count = {
+            let _inject_inner = lock(&self.inject_lock);
+            let typed = (|| -> Result<(), WindowsBackendError> {
+                if self.shortcut_modifier_down() {
+                    return Err(failed("Нажат Ctrl, Alt или Win; текст не изменён"));
+                }
+                if self.typing_place_left() {
+                    return Err(failed("Место ввода изменилось до замены; текст не изменён"));
+                }
+                self.type_keys(&batch, pace)?;
+                self.type_keys(&late_inputs, pace)
+            })();
+            if let Err(error) = typed {
+                failure = Some(error);
+            }
+            match self.release_input_inner() {
+                Ok(count) => count,
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    0
+                }
+            }
+        };
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(held_count),
+        }
     }
 
     fn inject_correction_inner(&self, injection: &Injection<'_>) -> Result<i32, WindowsBackendError> {

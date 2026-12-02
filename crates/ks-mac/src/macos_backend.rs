@@ -599,6 +599,20 @@ impl InputBackend for MacBackend {
         self.inner.replace_selection(selected, replacement, final_group)
     }
 
+    fn read_clipboard_text(&self) -> Option<String> {
+        self.inner.read_clipboard_text()
+    }
+
+    fn inject_text_expansion(
+        &self,
+        erase_chars: usize,
+        text: &str,
+        boundary: Option<&KeyEvent>,
+        late: &[KeyEvent],
+    ) -> Result<i32, BackendError> {
+        self.inner.inject_text_expansion(erase_chars, text, boundary, late)
+    }
+
     fn input_anchor(&self) -> Option<ScreenAnchor> {
         self.inner.api.input_anchor()
     }
@@ -991,6 +1005,85 @@ impl Inner {
         let outcome = self.inject(injection);
         let released = self.release_input();
         outcome.and_then(|held| released.map(|_| held))
+    }
+
+    fn read_clipboard_text(&self) -> Option<String> {
+        let board = self.api.pasteboard()?;
+        let saved = board.read_pasteboard(CLIPBOARD_SNAPSHOT_MAX_BYTES);
+        for item in &saved.items {
+            for (kind, bytes) in item {
+                if kind == "public.utf8-plain-text" || kind == "NSStringPboardType" {
+                    let text = String::from_utf8_lossy(bytes);
+                    return Some(text.chars().take(ks_config::constants::SNIPPET_MAX_CHARACTERS).collect());
+                }
+            }
+        }
+        None
+    }
+
+    fn inject_text_expansion(
+        &self,
+        erase_chars: usize,
+        text: &str,
+        boundary: Option<&KeyEvent>,
+        late: &[KeyEvent],
+    ) -> Result<i32, MacBackendError> {
+        let outcome = self.inject_text_expansion_inner(erase_chars, text, boundary, late);
+        let released = self.release_input();
+        outcome?;
+        released
+    }
+
+    fn inject_text_expansion_inner(
+        &self,
+        erase_chars: usize,
+        text: &str,
+        boundary: Option<&KeyEvent>,
+        late: &[KeyEvent],
+    ) -> Result<(), MacBackendError> {
+        let Some(board) = self.api.pasteboard() else {
+            return Err(failed("macOS не предоставила доступ к буферу обмена для вставки сокращения"));
+        };
+        let saved = board.read_pasteboard(CLIPBOARD_SNAPSHOT_MAX_BYTES);
+        if !saved.complete {
+            return Err(failed("Содержимое буфера обмена нельзя временно сохранить для вставки сокращения"));
+        }
+        let delete_count = erase_chars + usize::from(boundary.is_some()) + late.len();
+        let delete_inputs: Vec<NativeInput> = (0..delete_count)
+            .flat_map(|_| [NativeInput::new(true, MAC_VK_BACKSPACE), NativeInput::new(false, MAC_VK_BACKSPACE)])
+            .collect();
+        let boundary_inputs: Vec<NativeInput> =
+            boundary.iter().flat_map(|stroke| self.stroke_inputs(stroke, true, None)).collect();
+        let late_inputs: Vec<NativeInput> =
+            late.iter().flat_map(|stroke| self.stroke_inputs(stroke, false, None)).collect();
+        let _inject_inner = lock(&self.inject_lock);
+        if self.pointer_or_focus_moved() {
+            return Err(failed("Место ввода изменилось до замены; текст не изменён"));
+        }
+        let ours = board.put_text(text);
+        let pasted = if ours.is_none() {
+            Err(failed("macOS не положила текст в буфер обмена"))
+        } else {
+            let outcome = self.post_exact(&delete_inputs).and_then(|()| {
+                self.post_exact(&[
+                    NativeInput::new(true, MAC_VK_COMMAND),
+                    NativeInput { command: true, ..NativeInput::new(true, MAC_VK_ANSI_V) },
+                    NativeInput { command: true, ..NativeInput::new(false, MAC_VK_ANSI_V) },
+                    NativeInput::new(false, MAC_VK_COMMAND),
+                ])
+            });
+            if outcome.is_ok() {
+                self.clock.sleep(MACOS_PASTE_RESTORE_DELAY_SECONDS);
+            }
+            outcome
+        };
+        let restored = ours.is_some_and(|ours| board.pasteboard_change_count() != ours) || board.write_pasteboard(&saved);
+        pasted?;
+        if !restored {
+            return Err(failed("Буфер обмена не удалось вернуть: в нём остался вставленный текст"));
+        }
+        self.post_exact(&boundary_inputs)?;
+        self.post_exact(&late_inputs)
     }
 
     fn stroke_inputs(&self, stroke: &KeyEvent, synthetic: bool, group: Option<i32>) -> Vec<NativeInput> {

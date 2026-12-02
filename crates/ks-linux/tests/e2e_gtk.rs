@@ -342,6 +342,19 @@ fn window_calls() {
         }
         window.refresh_history();
         window.refresh_rules();
+        window.refresh_snippets();
+        // Exercise snippet UI: empty validation toast, save multi-line, edit row, delete row, confirm clear.
+        window.save_snippet_from_editor();
+        window.edit_snippet(";e2e", "Строка 1\n{date}");
+        window.save_snippet_from_editor();
+        window.edit_snippet(";e2e2", "Вторая");
+        window.save_snippet_from_editor();
+        gtk_app::refresh_current("automation");
+        gtk_app::remove_snippet(";e2e");
+        gtk_app::clear_snippets();
+        // Leave one snippet present so walk_everything exercises its row activation, delete button, and clear-all dialog.
+        window.edit_snippet(";walk", "Тест");
+        window.save_snippet_from_editor();
         window.refresh_models();
         window.flush_pending_saves();
         assert!(!window.show_page("no such page"));

@@ -3,6 +3,8 @@
 use super::decide::WordOptions;
 use super::logging::{technical_event, WordEvaluation};
 use super::*;
+use ks_config::constants::GENERAL_SNIPPETS;
+use ks_config::snippets::{render_snippet, uses_clipboard};
 use ks_lang::short_words::ISOLATED_SHORT_WORD_REASON;
 
 fn strokes_of(parts: &[&[Stroke]]) -> Strokes {
@@ -14,6 +16,54 @@ fn characters_of(strokes: &[&[Stroke]]) -> String {
 }
 
 impl EngineCore {
+    /// Whether typing `event` continues or starts an enabled text-expander trigger.
+    pub(super) fn snippet_prefix_continues(&self, event: &KeyEvent) -> bool {
+        if !self.flag(GENERAL_SNIPPETS.path(), true) || event.character.is_empty() {
+            return false;
+        }
+        let mut candidate = if self.strokes.is_empty() {
+            String::new()
+        } else {
+            text_for_group(&self.strokes, self.source_group)
+        };
+        candidate.push_str(&event.character);
+        self.snippets.starts_with_prefix(&candidate)
+    }
+
+    fn snippet_plan(&self, typed: &[Stroke], source_group: i64, boundary: &Stroke, application: &str) -> Option<PlanRef> {
+        if !self.flag(GENERAL_SNIPPETS.path(), true) {
+            return None;
+        }
+        if self.flag("detection.context_read_field", false)
+            && self.context_policy.reader.as_ref().and_then(|reader| reader.sensitive(application, self.focus_or_zero())) == Some(true)
+        {
+            return None;
+        }
+        let full_token = text_for_group(typed, source_group);
+        let snippet = self.snippets.lookup(&full_token)?;
+        let clipboard = if uses_clipboard(&snippet.replacement) {
+            self.backend.read_clipboard_text()
+        } else {
+            None
+        };
+        let now = ks_config::logsetup::local_time();
+        let expanded = render_snippet(&snippet.replacement, &now, clipboard.as_deref());
+        Some(Arc::new(CorrectionPlan {
+            automatic: true,
+            mode: "snippet",
+            ..CorrectionPlan::new(
+                typed.to_vec(),
+                (!boundary.deferred).then(|| boundary.clone()),
+                source_group,
+                source_group,
+                full_token,
+                expanded,
+                1.0,
+                application,
+            )
+        }))
+    }
+
     /// The word stays as typed because the user picked its layout by hand: when the model would have converted it, the
     /// windows are told (`Shared::subscribe_kept_by_choice`). The model is asked only while someone listens.
     fn tell_kept_by_choice(
@@ -127,6 +177,33 @@ impl EngineCore {
         self.caret_moved = false;
         let mut excluded = self.application_excluded(&application);
         let trigger = Self::trigger_for_boundary(boundary);
+        if enabled
+            && trigger_enabled
+            && !caret_unknown
+            && !excluded
+            && let Some(snippet) = self.snippet_plan(&typed, source_group, boundary, &application)
+        {
+            self.log_pending_dropped("superseded_by_boundary");
+            self.pending = Some(snippet);
+            self.learning_prompt_after = None;
+            self.pending_trigger_keycode = i64::from(boundary.keycode);
+            self.early_switch_origin = None;
+            self.early_switch_at = None;
+            self.context_waiting = None;
+            self.provisional = None;
+            self.paused_conversion = None;
+            self.kept.clear();
+            self.strokes = Vec::new();
+            self.insertion = None;
+            self.source_group = -1;
+            self.early_switch_undone = false;
+            self.shared.update(Update {
+                current_word: Some(String::new()),
+                current_group: Some(i64::from(boundary.group)),
+                ..Update::default()
+            });
+            return Ok(());
+        }
         // The layout picked by hand protects the word it was picked for, up to a joining sign (protected_joined_part).
         let analyzable = enabled && trigger_enabled && segmentation_certain && !caret_unknown;
         let protected_part = if manual_layout_protected && analyzable && !excluded && head == 0 && trailing.is_empty() {

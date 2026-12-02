@@ -4582,3 +4582,49 @@ fn a_selection_result_goes_into_a_remote_control_window_a_key_a_character() {
     let expected: Vec<NativeInput> = units.iter().flat_map(|&unit| [true, false].map(|pressed| NativeInput { scan_code: unit, unicode: true, ..NativeInput::new(pressed) })).collect();
     assert_eq!(api.sent(), [expected]);
 }
+
+#[test]
+fn text_expansion_reads_clipboard_and_types_multiline_unicode_safely() {
+    assert!(backend(&FakeWindowsAPI::plain()).read_clipboard_text().is_none());
+    let api = FakeWindowsAPI::with_clipboard();
+    api.state().copied = Some("привет".to_owned());
+    let subject = backend(&api);
+    assert_eq!(subject.read_clipboard_text().as_deref(), Some("привет"));
+
+    // Zero scan code on boundary or late is rejected cleanly.
+    let bad_boundary = KeyEvent { keycode: 0, ..key_event() };
+    assert!(subject.inject_text_expansion(2, "ok", Some(&bad_boundary), &[]).is_err());
+
+    // Multi-line text with \r\n, \t, Unicode, boundary, and late key.
+    let boundary = KeyEvent { keycode: 0x39, key_name: "space".to_owned(), character: " ".to_owned(), ..key_event() };
+    let late = [KeyEvent { keycode: LATE_KEY_SCAN_CODE, ..key_event() }];
+    assert_eq!(subject.inject_text_expansion(2, "a\r\n\tп", Some(&boundary), &late), Ok(0));
+    let flat: Vec<NativeInput> = api.sent().into_iter().flatten().collect();
+    assert!(flat.iter().any(|item| item.virtual_key == VK_BACK));
+    assert!(flat.iter().any(|item| item.virtual_key == VK_RETURN));
+    assert!(flat.iter().any(|item| item.virtual_key == VK_TAB));
+    assert!(flat.iter().any(|item| item.unicode && item.scan_code == u32::from('п')));
+
+    // Shortcut modifier held or focus changed refuses before typing.
+    let ctrl_down = native(true, VK_LCONTROL, 0x1d, false, 1);
+    assert!(!subject.handle_native(ctrl_down));
+    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
+    assert!(!subject.handle_native(NativeKeyEvent { pressed: false, ..ctrl_down }));
+    subject.hold_input();
+    api.state().foreground = WINDOWS_FAKE_HWND + 5;
+    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
+
+    // Partial send error propagates and releases input.
+    api.state().foreground = WINDOWS_FAKE_HWND;
+    api.state().send_count = Some(0);
+    assert!(subject.inject_text_expansion(1, "x", None, &late).is_err());
+
+    // Release failure while flushing a held key is reported cleanly.
+    api.state().send_count = None;
+    let fast_clock = FakeClock::stepping(0.0);
+    let fast_subject = backend_with(&api, fast_clock, script(|_| {}));
+    fast_subject.hold_input();
+    assert!(fast_subject.handle_native(native(true, VK_D, HELD_KEY_SCAN_CODE, false, 10)));
+    api.state().send_error = true;
+    assert!(fast_subject.inject_text_expansion(0, "", None, &[]).is_err());
+}

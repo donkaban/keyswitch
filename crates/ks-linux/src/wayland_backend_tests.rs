@@ -1047,3 +1047,61 @@ fn every_key_of_the_table_has_its_name() {
     assert!(select_layout_indices(1, &|_, _, _| "й".to_owned()).is_err());
     assert_eq!(select_layout_indices(3, &|_, _, index| ["é", "q", "й"][index.to::<usize>()].to_owned()).ok(), Some((1, 2)));
 }
+
+#[test]
+fn text_expansion_erases_types_multiline_and_handles_hold_errors() {
+    let (api, backend, _events) = make();
+    let _ = backend.read_clipboard_text();
+    let boundary = KeyEvent {
+        pressed: true,
+        keycode: EVDEV_KEY_SPACE,
+        key_name: "space".to_owned(),
+        character: " ".to_owned(),
+        characters: vec![" ".to_owned(), " ".to_owned()],
+        group: 0,
+        ..KeyEvent::default()
+    };
+    let late = [KeyEvent {
+        pressed: true,
+        keycode: EVDEV_KEY_Q,
+        key_name: "q".to_owned(),
+        character: "q".to_owned(),
+        characters: vec!["q".to_owned(), "й".to_owned()],
+        group: 0,
+        ..KeyEvent::default()
+    }];
+    // Multi-line EN + RU + newline + tab + boundary + late key switches to RU and restores EN.
+    assert_eq!(backend.inject_text_expansion(2, "q\n\tй", Some(&boundary), &late), Ok(0));
+    let all_posted: Vec<(bool, u32)> = api.st().posted.iter().flatten().copied().collect();
+    assert!(all_posted.contains(&(true, EVDEV_KEY_BACKSPACE)));
+    assert!(all_posted.contains(&(true, EVDEV_KEY_ENTER)));
+    assert!(all_posted.contains(&(true, EVDEV_KEY_TAB)));
+    assert_eq!(api.st().switch_requests, vec![RU, EN]);
+
+    // Leading character in alternate layout switches before any typing (`known_seq.is_some()`).
+    api.st().switch_requests.clear();
+    assert_eq!(backend.inject_text_expansion(0, "й", None, &[]), Ok(0));
+    assert_eq!(api.st().switch_requests, vec![RU, EN]);
+
+    // Single-layout expansion keeps active_group == original_group (no restore switch).
+    api.st().switch_requests.clear();
+    backend.hold_input();
+    assert_eq!(backend.inject_text_expansion(1, "q", None, &[]), Ok(0));
+    assert!(api.st().switch_requests.is_empty());
+
+    // Untypable character fails cleanly and releases hold.
+    assert!(backend.inject_text_expansion(1, "€", None, &[]).is_err());
+
+    // Broken hold, pointer move, or changed focus aborts before typing.
+    backend.hold_input();
+    backend.inner.state().hold_broken = true;
+    assert!(backend.inject_text_expansion(1, "q", None, &[]).is_err());
+
+    backend.hold_input();
+    backend.inner.state().pointer_epoch += 1;
+    assert!(backend.inject_text_expansion(1, "q", None, &[]).is_err());
+
+    backend.hold_input();
+    api.st().window = WINDOW + 9;
+    assert!(backend.inject_text_expansion(1, "q", None, &[]).is_err());
+}

@@ -18,7 +18,7 @@ use ks_config::app_quirks::MENTION_HEADS;
 use ks_config::config::SettingsStore;
 use ks_config::constants::{
     DEFAULT_CONFIDENCE_THRESHOLD, DEFAULT_FIELD_CATCH_UP, DEFAULT_LAYOUT_SWITCH_KEY, DEFAULT_MINIMUM_WORD_LENGTH, DEFAULT_PAUSE_DELAY_SECONDS,
-    DETECTION_BOTH_SHIFTS_TOGGLE, DETECTION_CONVERT_LAST_KEY, DETECTION_DOUBLE_TAP_CONVERTS, DETECTION_REMEMBER_RETYPED,
+    DETECTION_BOTH_SHIFTS_TOGGLE, DETECTION_CONVERT_LAST_KEY, DETECTION_DOUBLE_TAP_CONVERTS, DETECTION_REMEMBER_RETYPED, GENERAL_SNIPPETS,
 };
 use ks_config::history::HistoryStore;
 use ks_config::learning::LearnedRule;
@@ -28,8 +28,8 @@ use ks_config::constants::HINTS_SETTING;
 use ks_ui::hints::{HintView, Place};
 use ks_ui::windows_ui_model::{
     BOTH_SHIFTS_TOGGLE_TITLE, DOUBLE_TAP_CONVERTS_TITLE, EARLY_SWITCH_TITLE, HINTS_SETTING_DESCRIPTION, HINTS_SETTING_TITLE,
-    REMEMBER_RETYPED_DESCRIPTION, REMEMBER_RETYPED_TITLE, both_shifts_toggle_subtitle, double_tap_converts_description, hotkey_problem_text,
-    settings_window_title,
+    REMEMBER_RETYPED_DESCRIPTION, REMEMBER_RETYPED_TITLE, SNIPPET_TEMPLATE_HINT, both_shifts_toggle_subtitle, double_tap_converts_description,
+    hotkey_problem_text, settings_window_title, snippet_count_text, snippet_preview,
 };
 use ks_context::typo_correction::{
     CORRECT_TYPOS_ENGLISH_DESCRIPTION, CORRECT_TYPOS_ENGLISH_TITLE, CORRECT_TYPOS_TITLE, correct_typos_description,
@@ -331,6 +331,10 @@ struct Live {
     update_open: gtk::Button,
     learning_group: adw::PreferencesGroup,
     learning_status: adw::ActionRow,
+    snippets_group: adw::PreferencesGroup,
+    snippets_status: adw::ActionRow,
+    snippet_trigger: gtk::Entry,
+    snippet_replacement: gtk::TextView,
     apps_group: adw::PreferencesGroup,
     active_app_row: adw::ActionRow,
     manual_entry: gtk::Entry,
@@ -347,6 +351,7 @@ pub struct MainWindow {
     controls: RefCell<HashMap<String, Control>>,
     save_sources: Rc<RefCell<HashMap<String, glib::SourceId>>>,
     rule_rows: RefCell<Vec<adw::ActionRow>>,
+    snippet_rows: RefCell<Vec<adw::ActionRow>>,
     application_rows: RefCell<Vec<adw::ActionRow>>,
     model_rows: RefCell<Vec<adw::ActionRow>>,
     catalog: RefCell<Option<Rc<Vec<ApplicationChoice>>>>,
@@ -457,6 +462,10 @@ impl MainWindow {
             update_open: updates.open,
             learning_group: automation.group,
             learning_status: automation.status,
+            snippets_group: automation.snippets_group,
+            snippets_status: automation.snippets_status,
+            snippet_trigger: automation.snippet_trigger,
+            snippet_replacement: automation.snippet_replacement,
             apps_group: exceptions.group,
             active_app_row: exceptions.active_app_row,
             manual_entry: exceptions.manual_entry,
@@ -473,6 +482,7 @@ impl MainWindow {
             controls,
             save_sources,
             rule_rows: RefCell::new(Vec::new()),
+            snippet_rows: RefCell::new(Vec::new()),
             application_rows: RefCell::new(Vec::new()),
             model_rows: RefCell::new(Vec::new()),
             catalog: RefCell::new(None),
@@ -484,6 +494,7 @@ impl MainWindow {
         this.connect();
         this.refresh_history();
         this.refresh_rules();
+        this.refresh_snippets();
         this.refresh_application_exclusions();
         this.refresh_models();
         this.apply_engine_snapshot(&this.services.engine.snapshot());
@@ -761,6 +772,56 @@ impl MainWindow {
         *self.rule_rows.borrow_mut() = rows;
     }
 
+    pub fn refresh_snippets(&self) {
+        let live = &self.live;
+        for row in self.snippet_rows.borrow_mut().drain(..) {
+            live.snippets_group.remove(&row);
+        }
+        let mut rows = Vec::new();
+        for snippet in self.services.engine.snippets.list() {
+            let row = action_row(&snippet.trigger, &snippet_preview(&snippet.replacement));
+            row.set_use_markup(false);
+            let delete = centered(gtk::Button::from_icon_name("user-trash-symbolic"));
+            delete.set_tooltip_text(Some("Удалить сокращение"));
+            delete.add_css_class("flat");
+            let trigger_for_delete = snippet.trigger.clone();
+            delete.connect_clicked(move |_| gtk_app::remove_snippet(&trigger_for_delete));
+            row.add_suffix(&delete);
+            row.set_activatable(true);
+            let trigger_for_edit = snippet.trigger.clone();
+            let replacement_for_edit = snippet.replacement.clone();
+            row.connect_activated(move |_| {
+                let trigger = trigger_for_edit.clone();
+                let replacement = replacement_for_edit.clone();
+                gtk_app::with_window(|window| window.edit_snippet(&trigger, &replacement));
+            });
+            live.snippets_group.add(&row);
+            rows.push(row);
+        }
+        live.snippets_status.set_subtitle(&snippet_count_text(rows.len()));
+        *self.snippet_rows.borrow_mut() = rows;
+    }
+
+    pub fn edit_snippet(&self, trigger: &str, replacement: &str) {
+        self.live.snippet_trigger.set_text(trigger);
+        self.live.snippet_replacement.buffer().set_text(replacement);
+    }
+
+    pub fn save_snippet_from_editor(&self) {
+        let trigger = self.live.snippet_trigger.text();
+        let buffer = self.live.snippet_replacement.buffer();
+        let replacement = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+        match self.services.engine.snippets.upsert(trigger.as_str(), replacement.as_str(), true) {
+            Ok(_) => {
+                self.live.snippet_trigger.set_text("");
+                buffer.set_text("");
+                self.refresh_snippets();
+                self.toast("Сокращение сохранено");
+            }
+            Err(error) => self.toast(&error.to_string()),
+        }
+    }
+
     /// The languages page's model rows: they are filled once the engine has loaded its models.
     pub fn refresh_models(&self) {
         let live = &self.live;
@@ -993,6 +1054,17 @@ impl MainWindow {
         );
     }
 
+    pub fn confirm_clear_snippets(&self) {
+        self.confirm(
+            "Удалить все сокращения?",
+            "Все сохранённые текстовые сокращения будут удалены. Обычные настройки и история не изменятся.",
+            "all",
+            "Удалить все",
+            gtk_app::clear_snippets,
+            true,
+        );
+    }
+
     pub fn confirm_reset(&self) {
         self.confirm(
             "Сбросить настройки?",
@@ -1111,6 +1183,10 @@ struct Dashboard {
 struct Automation {
     group: adw::PreferencesGroup,
     status: adw::ActionRow,
+    snippets_group: adw::PreferencesGroup,
+    snippets_status: adw::ActionRow,
+    snippet_trigger: gtk::Entry,
+    snippet_replacement: gtk::TextView,
 }
 
 struct Languages {
@@ -1476,6 +1552,55 @@ impl Builder<'_> {
         learning.add(&status);
         page.append(&learning);
 
+        let snippets_group = group_with(
+            "Сокращения (расширитель текста)",
+            "Короткое слово раскрывается в заданный текст (в том числе в несколько строк) после пробела, знака препинания или Enter.",
+        );
+        snippets_group.add(&self.switch_row(
+            GENERAL_SNIPPETS.path(),
+            "Раскрывать сокращения",
+            "Заменять заданные сокращения на текст с подстановкой даты и содержимого буфера обмена",
+        ));
+        let snippets_status = action_row("Сокращения пользователя", &snippet_count_text(self.services.engine.snippets.count()));
+        let clear_snippets = button("Удалить все");
+        clear_snippets.add_css_class("destructive-action");
+        clear_snippets.connect_clicked(|_| gtk_app::with_window(MainWindow::confirm_clear_snippets));
+        snippets_status.add_suffix(&clear_snippets);
+        snippets_group.add(&snippets_status);
+
+        let editor_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(GTK_COMPACT_SPACING_PIXELS)
+            .margin_top(TEXT_EDITOR_PADDING_PIXELS)
+            .margin_bottom(TEXT_EDITOR_PADDING_PIXELS)
+            .margin_start(TEXT_EDITOR_PADDING_PIXELS)
+            .margin_end(TEXT_EDITOR_PADDING_PIXELS)
+            .build();
+        let top_row = gtk::Box::new(gtk::Orientation::Horizontal, GTK_COMPACT_SPACING_PIXELS);
+        let snippet_trigger = gtk::Entry::builder()
+            .placeholder_text("Сокращение, например ;sig или /date")
+            .hexpand(true)
+            .build();
+        let save_snippet = button("Сохранить");
+        save_snippet.add_css_class("suggested-action");
+        save_snippet.connect_clicked(|_| gtk_app::with_window(MainWindow::save_snippet_from_editor));
+        top_row.append(&snippet_trigger);
+        top_row.append(&save_snippet);
+        editor_box.append(&top_row);
+        let snippet_replacement = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).build();
+        let scroll = gtk::ScrolledWindow::builder()
+            .has_frame(true)
+            .min_content_height(84)
+            .child(&snippet_replacement)
+            .build();
+        editor_box.append(&scroll);
+        let template_hint = gtk::Label::builder().label(SNIPPET_TEMPLATE_HINT).xalign(0.0).wrap(true).build();
+        styled(&template_hint, "muted");
+        editor_box.append(&template_hint);
+        let editor_row = adw::PreferencesRow::builder().activatable(false).child(&editor_box).build();
+        snippets_group.add(&editor_row);
+        page.append(&snippets_group);
+
         let triggers = group("Исправлять после");
         triggers.add(&self.switch_row("detection.correct_on_pause", "Паузы в наборе", "Проверять текущее слово после паузы без ввода"));
         triggers.add(&self.spin_row(
@@ -1500,7 +1625,14 @@ impl Builder<'_> {
             "privacy-card",
             "Автокоррекция срабатывает консервативно: целевая форма должна быть явно лучше исходной. Ручное преобразование доступно горячей клавишей Pause.",
         ));
-        Automation { group: learning, status }
+        Automation {
+            group: learning,
+            status,
+            snippets_group,
+            snippets_status,
+            snippet_trigger,
+            snippet_replacement,
+        }
     }
 
     fn languages(&mut self) -> Languages {
@@ -1764,6 +1896,7 @@ impl Builder<'_> {
         locations.add(&action_row("Настройки", &self.services.settings.path.display().to_string()));
         locations.add(&action_row("История", &self.services.history.path.display().to_string()));
         locations.add(&action_row("Правила переключения", &self.services.engine.learning.path.display().to_string()));
+        locations.add(&action_row("Сокращения", &self.services.engine.snippets.path.display().to_string()));
         page.append(&locations);
 
         let technical = group_with(

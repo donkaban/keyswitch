@@ -558,7 +558,11 @@ impl EngineCore {
         }
         let application_excluded = self.application_excluded(&plan.application);
         let logged_original = if application_excluded { "<redacted>".to_owned() } else { plan.original.clone() };
-        let logged_replacement = if application_excluded { "<redacted>".to_owned() } else { plan.replacement.clone() };
+        let logged_replacement = if application_excluded || plan.mode == "snippet" {
+            "<redacted>".to_owned()
+        } else {
+            plan.replacement.clone()
+        };
         let previous_group = self.shared.current_group();
         let started = self.monotonic();
         let typed_before = self.shared.typed_events.load(Ordering::Relaxed);
@@ -667,7 +671,7 @@ impl EngineCore {
             // nothing before it, and the model declined `b redis` as `и redis` (rollover typing).
             context_reset_reason = "";
         }
-        if context_reset_reason.is_empty() {
+        if context_reset_reason.is_empty() && plan.mode != "snippet" {
             // The shown "@" is the replacement itself, not a literal after it.
             let boundary: String = if plan.mode == "mention_shown" {
                 String::new()
@@ -778,6 +782,19 @@ impl EngineCore {
             // for the second press starts once the word is on screen.
             self.convert_press_at = self.monotonic();
         }
+        if plan.mode == "snippet" {
+            self.last_committed = None;
+            self.last_committed_stale = true;
+            self.provisional = None;
+            self.paused_conversion = None;
+            self.shared.update(Update {
+                current_group: Some(layout_after),
+                last_action: Some(format!("Сокращение: {}", plan.original)),
+                last_error: Some(String::new()),
+                ..Update::default()
+            });
+            return true;
+        }
         if plan.mode == "symbols" {
             self.shared.update(Update {
                 current_group: Some(plan.target_group),
@@ -858,6 +875,15 @@ impl EngineCore {
     /// The backend's injection for this plan.
     fn inject_inner(&mut self, plan: &CorrectionPlan, late: &[Stroke]) -> Result<i32, BackendError> {
         let late = owned(late);
+        if plan.mode == "snippet" {
+            let boundary = plan.boundary.as_ref().map(|boundary| (**boundary).clone());
+            return self.backend.inject_text_expansion(
+                plan.strokes.len(),
+                &plan.replacement,
+                boundary.as_ref(),
+                &late,
+            );
+        }
         let source = Some(plan.source_group.to::<i32>());
         if plan.mode == "sign" {
             // Every key of the token, the signs after it and its boundary go out as literals of the layout the

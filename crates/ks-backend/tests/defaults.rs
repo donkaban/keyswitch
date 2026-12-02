@@ -71,6 +71,8 @@ fn what_a_backend_answers_by_default() {
     assert_eq!(backend.read_selection("app", 1).unwrap_err(), refused);
     let selected = SelectedText { text: String::new(), source: String::new() };
     assert_eq!(backend.replace_selection(&selected, "x", None).unwrap_err(), refused);
+    assert!(backend.read_clipboard_text().is_none());
+    assert!(backend.inject_text_expansion(2, "hi", None, &[]).is_err());
 }
 
 #[test]

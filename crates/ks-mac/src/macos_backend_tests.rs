@@ -15,6 +15,7 @@ const KEY_Q: u32 = 0x0C;
 struct Board {
     changes: Mutex<i64>,
     contents: Mutex<Option<PasteboardContents>>,
+    snapshot: Mutex<Option<PasteboardContents>>,
     text: Mutex<String>,
     complete: bool,
     no_put: AtomicBool,
@@ -27,6 +28,9 @@ impl MacPasteboardAPI for Board {
         *self.changes.lock().unwrap() + i64::from(self.moved.load(Ordering::SeqCst))
     }
     fn read_pasteboard(&self, _limit: usize) -> PasteboardContents {
+        if let Some(snapshot) = self.snapshot.lock().unwrap().clone() {
+            return snapshot;
+        }
         PasteboardContents { items: vec![vec![("public.utf8-plain-text".into(), b"mine".to_vec())]], complete: self.complete }
     }
     fn write_pasteboard(&self, contents: &PasteboardContents) -> bool {
@@ -1079,4 +1083,68 @@ fn a_paste_says_what_kept_the_pasteboard_from_coming_back() {
     let api = FakeMac::new();
     api.board.no_write.store(true, Ordering::SeqCst);
     assert!(selecting(&api, refused_field(), Some((0, 0))).replace_selection(&selected(), "привет", None).is_err());
+}
+
+#[test]
+fn text_expansion_reads_pasteboard_and_pastes_restoring_contents() {
+    let api = FakeMac::new();
+    *api.board.snapshot.lock().unwrap() = Some(PasteboardContents {
+        items: vec![vec![
+            ("public.png".to_owned(), vec![1, 2, 3]),
+            ("public.utf8-plain-text".to_owned(), b"hello\nworld".to_vec()),
+        ]],
+        complete: true,
+    });
+    let subject = backend(&api);
+    assert_eq!(subject.read_clipboard_text().as_deref(), Some("hello\nworld"));
+
+    *api.board.snapshot.lock().unwrap() = Some(PasteboardContents {
+        items: vec![vec![("NSStringPboardType".to_owned(), b"legacy".to_vec())]],
+        complete: true,
+    });
+    assert_eq!(subject.read_clipboard_text().as_deref(), Some("legacy"));
+
+    // Successful expansion deletes trigger, pastes via Cmd+V, restores pasteboard, and types boundary + late.
+    let boundary = stroke(KEY_Q, 0, 0);
+    let late = [stroke(KEY_Z, 0, 0)];
+    assert_eq!(subject.inject_text_expansion(2, "Строка 1\nСтрока 2", Some(&boundary), &late), Ok(0));
+    let posted: Vec<u32> = api.posted().iter().map(|item| item.keycode).collect();
+    assert!(posted.contains(&MAC_VK_BACKSPACE));
+    assert!(posted.contains(&MAC_VK_COMMAND));
+    assert!(posted.contains(&MAC_VK_ANSI_V));
+
+    // User copied something else during paste: restore is skipped and expansion succeeds.
+    api.board.moved.store(true, Ordering::SeqCst);
+    assert_eq!(subject.inject_text_expansion(1, "x", None, &[]), Ok(0));
+    api.board.moved.store(false, Ordering::SeqCst);
+
+    // No pasteboard / incomplete pasteboard / moved window / put failure / post failure / restore failure.
+    api.no_board.store(true, Ordering::SeqCst);
+    assert!(subject.read_clipboard_text().is_none());
+    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
+    api.no_board.store(false, Ordering::SeqCst);
+
+    *api.board.snapshot.lock().unwrap() = Some(PasteboardContents { items: Vec::new(), complete: false });
+    assert!(subject.read_clipboard_text().is_none());
+    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
+
+    *api.board.snapshot.lock().unwrap() = Some(PasteboardContents { items: Vec::new(), complete: true });
+    subject.hold_input();
+    api.window.store(77, Ordering::SeqCst);
+    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
+
+    api.board.no_put.store(true, Ordering::SeqCst);
+    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
+    api.board.no_put.store(false, Ordering::SeqCst);
+
+    *api.fails_after.lock().unwrap() = Some(0);
+    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
+    *api.fails_after.lock().unwrap() = Some(1);
+    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
+    *api.fails_after.lock().unwrap() = Some(2);
+    assert!(subject.inject_text_expansion(1, "x", Some(&boundary), &late).is_err());
+    *api.fails_after.lock().unwrap() = None;
+
+    api.board.no_write.store(true, Ordering::SeqCst);
+    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
 }

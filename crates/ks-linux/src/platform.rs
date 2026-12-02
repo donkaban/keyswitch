@@ -108,6 +108,33 @@ pub fn signal_waiter() -> impl Fn(Duration) -> bool {
     }
 }
 
+/// Reads plain text from the desktop clipboard (Wayland `wl-paste`, X11 `xclip`/`xsel`), truncated to `limit_characters`.
+#[must_use]
+pub fn read_clipboard_text(limit_characters: usize) -> Option<String> {
+    if std::env::var_os("KS_E2E").is_some() {
+        return None;
+    }
+    let commands: &[(&str, &[&str])] = if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty()) {
+        &[
+            ("wl-paste", &["--no-newline", "--type", "text/plain"]),
+            ("xclip", &["-o", "-selection", "clipboard"]),
+            ("xsel", &["-ob"]),
+        ]
+    } else {
+        &[("xclip", &["-o", "-selection", "clipboard"]), ("xsel", &["-ob"])]
+    };
+    for &(program, args) in commands {
+        let Ok(output) = std::process::Command::new(program).args(args).output() else {
+            continue;
+        };
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            return Some(text.chars().take(limit_characters).collect());
+        }
+    }
+    None
+}
+
 /// The engine without a window, until SIGTERM or SIGINT.
 #[must_use]
 pub fn run_headless(no_engine: bool) -> i32 {

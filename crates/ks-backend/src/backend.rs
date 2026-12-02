@@ -275,4 +275,22 @@ pub trait InputBackend: Send + Sync {
     fn system_takes_both_shifts(&self) -> bool {
         false
     }
+
+    /// Reads plain text currently on the system clipboard for `{clipboard}` snippet placeholders, if available.
+    fn read_clipboard_text(&self) -> Option<String> {
+        None
+    }
+
+    /// Erases `erase_chars` typed trigger characters (plus `boundary` and `late` if already delivered), types
+    /// arbitrary single- or multi-line expanded `text`, and replays `boundary` and `late`, returning how many held keys
+    /// were replayed.
+    fn inject_text_expansion(
+        &self,
+        _erase_chars: usize,
+        _text: &str,
+        _boundary: Option<&KeyEvent>,
+        _late: &[KeyEvent],
+    ) -> Result<i32, BackendError> {
+        Err(BackendError::Failed("Расширение текста не поддерживается этим бэкендом".to_owned()))
+    }
 }

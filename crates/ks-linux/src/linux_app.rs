@@ -321,6 +321,7 @@ pub fn engine_builder(
     backend: Arc<dyn InputBackend>,
     process_for_window: ProcessForWindow,
     learning: Arc<ks_config::learning::LearningStore>,
+    snippets: Arc<ks_config::snippets::SnippetStore>,
 ) -> Build {
     let resources = ks_lang::Resources::with_speller(resource_dir(), hunspell_speller(data_dir()));
     Box::new(move || {
@@ -337,6 +338,7 @@ pub fn engine_builder(
             &resources,
             ks_context::input_context::monotonic_clock(),
         )
+        .map(|engine| engine.with_snippets(snippets))
     })
 }
 
@@ -357,10 +359,18 @@ pub fn run_headless_with(wait_for_signal: &dyn Fn(Duration) -> bool, no_engine: 
             return 1;
         }
     };
+    let snippets = Arc::new(ks_config::snippets::SnippetStore::new(None));
     let enabled = setting_bool(&settings, "enabled", true);
     // No window: what the engine posts to "the window's thread" runs on the thread that posts it.
     let post: Post = Arc::new(|work| work());
-    let engine = DeferredEngine::new(engine_builder(settings, history, backend, process_for_window, learning.clone()), learning, enabled, post, true);
+    let engine = DeferredEngine::with_snippets(
+        engine_builder(settings, history, backend, process_for_window, learning.clone(), snippets.clone()),
+        learning,
+        snippets,
+        enabled,
+        post,
+        true,
+    );
     let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if !no_engine {
         let flag = failed.clone();
