@@ -1,0 +1,54 @@
+# System packages from apt, with the files apt fetches for them kept in the cache of the repository. The mirror of the
+# image usually hands over the 57 MB of packages the measure of coverage installs in seconds, but it has taken 13 to 26
+# minutes over them (36 to 74 kB/s), and four of nine runs in a row had a job wait on it that long. From the cache they
+# need no mirror. The lists of packages are still read from the mirror, which takes seconds; a package whose version moved
+# on since is fetched as before and kept for the next run.
+name: System packages
+description: apt-get install, with the packages it downloads kept in the cache of the repository
+inputs:
+  packages:
+    description: The packages to install, separated by spaces
+    required: true
+runs:
+  using: composite
+  steps:
+    # One cache for each system and list of packages; the files in it are part of its key, so a cache that gained a file
+    # is saved under a new key and the next run finds the newest.
+    - id: key
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        . /etc/os-release
+        list="$(printf '%s' "$PACKAGES" | sha256sum | cut -c1-16)"
+        printf 'prefix=apt-%s-%s-%s-\n' "$VERSION_CODENAME" "$(dpkg --print-architecture)" "$list" >> "$GITHUB_OUTPUT"
+    - id: restore
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/apt-packages
+        key: ${{ steps.key.outputs.prefix }}
+    - id: install
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        PREFIX: ${{ steps.key.outputs.prefix }}
+      run: |
+        mkdir -p ~/apt-packages
+        if compgen -G "$HOME/apt-packages/*.deb" > /dev/null; then
+            sudo cp -- ~/apt-packages/*.deb /var/cache/apt/archives/
+        fi
+        sudo apt-get update
+        read -ra packages <<< "$PACKAGES"
+        sudo apt-get install -y "${packages[@]}"
+        # Versions the mirror no longer has are not kept.
+        sudo apt-get autoclean
+        rm -f -- ~/apt-packages/*.deb
+        if compgen -G "/var/cache/apt/archives/*.deb" > /dev/null; then
+            cp -- /var/cache/apt/archives/*.deb ~/apt-packages/
+        fi
+        printf 'key=%s%s\n' "$PREFIX" "$(ls ~/apt-packages | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+    - if: steps.install.outputs.key != steps.restore.outputs.cache-matched-key
+      uses: actions/cache/save@v6
+      with:
+        path: ~/apt-packages
+        key: ${{ steps.install.outputs.key }}
