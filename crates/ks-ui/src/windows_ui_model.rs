@@ -35,8 +35,8 @@ use serde_json::{Map, Value, json};
 use crate::tray_model::AUTO_SWITCH_LABEL;
 use crate::constants::{
     CONFIDENCE_SETTING_STEP, CONVERT_HOTKEY_NAME, HISTORY_LIMIT_SETTING_MAX, HISTORY_LIMIT_SETTING_MIN, HISTORY_LIMIT_SETTING_STEP,
-    NUMBER_DISPLAY_DECIMAL_PLACES, PAUSE_DELAY_SETTING_STEP_SECONDS, UPDATE_CHECK_INTERVAL_MS, WINDOWS_BACKDROP_KEY_DARK,
-    WINDOWS_BACKDROP_KEY_LIGHT, WINDOWS_BACKDROP_MIN_BUILD, WINDOWS_BACKDROP_MIN_MAJOR,
+    NUMBER_DISPLAY_DECIMAL_PLACES, PAUSE_DELAY_SETTING_STEP_SECONDS, UPDATE_CHECK_INTERVAL_MS, WINDOWS_ACRYLIC_KEY_DARK,
+    WINDOWS_ACRYLIC_KEY_LIGHT, WINDOWS_BACKDROP_MIN_BUILD, WINDOWS_BACKDROP_MIN_MAJOR, WINDOWS_MICA_KEY_DARK, WINDOWS_MICA_KEY_LIGHT,
 };
 
 /// The titles of the pages the hints name (`hints`); the GTK window's pages have the same titles, and the macOS window
@@ -553,29 +553,13 @@ pub fn dwm_backdrop_request(wanted: WindowBackdrop, applied: DwmBackdrop) -> Opt
     (target != applied).then_some(target)
 }
 
-/// What a new look (the scheme, dark or not, and the background) asks of the settings window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LookChange {
-    Nothing,
-    /// Only the material behind the window changes, Mica for Acrylic or back: Windows redraws it, the controls stay.
-    Material,
-    /// The controls are made again in the new colours: the scheme changed, the background went solid or left it (the
-    /// pages are made of other windows then), or the caller asked for it whatever changed.
-    Rebuild,
-}
-
-/// `shown` is the scheme and background the window has, None before it has any; `when_changed` false asks for the
-/// controls to be made again even when nothing changed, as a reset of all settings does.
+/// Whether a new look, the scheme (dark or not) and the background, makes the settings window build its controls
+/// again: `shown` is what the window has, None before it has any, and `when_changed` false asks for it even when nothing
+/// changed, as a reset of all settings does. Every change of the background counts: the pages are other windows over a
+/// material than over the solid colour, and each material has its own colour key (`backdrop_key`).
 #[must_use]
-pub fn look_change(shown: Option<(bool, WindowBackdrop)>, wanted: (bool, WindowBackdrop), when_changed: bool) -> LookChange {
-    let Some((dark, backdrop)) = shown else { return LookChange::Rebuild };
-    if !when_changed || dark != wanted.0 || (backdrop == WindowBackdrop::Solid) != (wanted.1 == WindowBackdrop::Solid) {
-        LookChange::Rebuild
-    } else if backdrop == wanted.1 {
-        LookChange::Nothing
-    } else {
-        LookChange::Material
-    }
+pub fn look_rebuilds(shown: Option<(bool, WindowBackdrop)>, wanted: (bool, WindowBackdrop), when_changed: bool) -> bool {
+    !when_changed || shown != Some(wanted)
 }
 
 /// Whether `point` lies in one of `rects`, each `(left, top, right, bottom)` with the right and bottom edges outside, as
@@ -587,11 +571,17 @@ pub fn inside_any(rects: &[(i32, i32, i32, i32)], point: (i32, i32)) -> bool {
 }
 
 /// The colour the parts of the window over the material are painted in, the key Windows makes transparent in them. It
-/// is near the colour of Mica itself, so the soft edges of text drawn on it, which mix the text's colour with this one,
-/// stay invisible on the material.
+/// is next to the plain colour Windows shows for the material in the scheme, so the soft edges of text drawn on it,
+/// which mix the text's colour with this one, blend into the material and leave no dark or light rim. The solid
+/// background has no layers and no key; it gets Mica's.
 #[must_use]
-pub fn backdrop_key(dark: bool) -> Rgb {
-    let [red, green, blue] = if dark { WINDOWS_BACKDROP_KEY_DARK } else { WINDOWS_BACKDROP_KEY_LIGHT };
+pub fn backdrop_key(dark: bool, backdrop: WindowBackdrop) -> Rgb {
+    let [red, green, blue] = match (backdrop, dark) {
+        (WindowBackdrop::Acrylic, false) => WINDOWS_ACRYLIC_KEY_LIGHT,
+        (WindowBackdrop::Acrylic, true) => WINDOWS_ACRYLIC_KEY_DARK,
+        (WindowBackdrop::Solid | WindowBackdrop::Mica, false) => WINDOWS_MICA_KEY_LIGHT,
+        (WindowBackdrop::Solid | WindowBackdrop::Mica, true) => WINDOWS_MICA_KEY_DARK,
+    };
     Rgb(red, green, blue)
 }
 
@@ -1283,24 +1273,36 @@ mod tests {
     }
 
     #[test]
-    fn a_new_look_rebuilds_the_controls_only_when_their_colours_or_windows_change() {
+    fn a_new_look_rebuilds_the_controls_only_when_the_scheme_or_the_background_changes() {
         use WindowBackdrop::{Acrylic, Mica, Solid};
-        assert_eq!(look_change(None, (false, Solid), true), LookChange::Rebuild);
-        assert_eq!(look_change(Some((false, Solid)), (false, Solid), true), LookChange::Nothing);
-        assert_eq!(look_change(Some((false, Solid)), (false, Solid), false), LookChange::Rebuild);
-        assert_eq!(look_change(Some((false, Mica)), (true, Mica), true), LookChange::Rebuild);
-        assert_eq!(look_change(Some((false, Solid)), (false, Mica), true), LookChange::Rebuild);
-        assert_eq!(look_change(Some((true, Acrylic)), (true, Solid), true), LookChange::Rebuild);
-        assert_eq!(look_change(Some((true, Mica)), (true, Acrylic), true), LookChange::Material);
-        assert_eq!(look_change(Some((true, Acrylic)), (true, Acrylic), true), LookChange::Nothing);
+        assert!(look_rebuilds(None, (false, Solid), true));
+        assert!(!look_rebuilds(Some((false, Solid)), (false, Solid), true));
+        assert!(look_rebuilds(Some((false, Solid)), (false, Solid), false));
+        assert!(look_rebuilds(Some((false, Mica)), (true, Mica), true));
+        assert!(look_rebuilds(Some((false, Solid)), (false, Mica), true));
+        assert!(look_rebuilds(Some((true, Acrylic)), (true, Solid), true));
+        assert!(look_rebuilds(Some((true, Mica)), (true, Acrylic), true));
+        assert!(!look_rebuilds(Some((true, Acrylic)), (true, Acrylic), true));
     }
 
     #[test]
-    fn the_colour_key_sits_next_to_the_colour_of_mica() {
-        assert_eq!(backdrop_key(false), Rgb(0xf3, 0xf3, 0xf4));
-        assert_eq!(backdrop_key(true), Rgb(0x20, 0x20, 0x21));
-        assert_ne!(backdrop_key(false), palette(false).content);
-        assert_ne!(backdrop_key(true), palette(true).content);
+    fn the_colour_key_sits_next_to_the_plain_colour_of_its_material() {
+        use WindowBackdrop::{Acrylic, Mica, Solid};
+        assert_eq!(backdrop_key(false, Mica), Rgb(0xf3, 0xf3, 0xf4));
+        assert_eq!(backdrop_key(true, Mica), Rgb(0x20, 0x20, 0x21));
+        assert_eq!(backdrop_key(false, Acrylic), Rgb(0xd3, 0xd3, 0xd4));
+        assert_eq!(backdrop_key(true, Acrylic), Rgb(0x54, 0x54, 0x55));
+        assert_eq!(backdrop_key(true, Solid), backdrop_key(true, Mica));
+        assert_eq!(backdrop_key(false, Solid), backdrop_key(false, Mica));
+        for dark in [false, true] {
+            let colours = palette(dark);
+            for backdrop in [Mica, Acrylic] {
+                let key = backdrop_key(dark, backdrop);
+                for colour in [colours.content, colours.field, colours.line, colours.foreground, colours.muted, colours.accent] {
+                    assert_ne!(key, colour);
+                }
+            }
+        }
     }
 
     #[test]

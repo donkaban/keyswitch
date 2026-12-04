@@ -12,14 +12,14 @@ use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     InvalidateRect,
-    BLACK_BRUSH, CreateFontIndirectW, CreateFontW, CreatePen, CreateSolidBrush, DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
+    BLACK_BRUSH, ClientToScreen, CreateFontIndirectW, CreateFontW, CreatePen, CreateSolidBrush, DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
     DT_VCENTER, DT_WORDBREAK, DeleteObject, DrawFocusRect, DrawTextW, Ellipse, FillRect, GetDC, GetDeviceCaps, GetStockObject,
     GetTextExtentPoint32W, HBRUSH, HFONT, HGDIOBJ, LOGPIXELSY, LineTo, MoveToEx, PS_SOLID, Rectangle, ReleaseDC, SelectObject,
     SetBkMode, SetTextColor, TRANSPARENT,
@@ -50,7 +50,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::constants::{CHECK_MARK_COLOR, WHEEL_GUARD_SUBCLASS_ID};
 use crate::windows_native::wide;
-use crate::windows_ui_model::{DwmBackdrop, Palette, backdrop_key, inside_any};
+use crate::windows_ui_model::{DwmBackdrop, Palette, inside_any};
 
 #[must_use]
 pub fn scaled(pixels: i32, dpi: i32) -> i32 {
@@ -225,8 +225,6 @@ pub struct Brushes {
     pub background: HBRUSH,
     pub sidebar: HBRUSH,
     pub field: HBRUSH,
-    /// The colour key of the layers over a material (`backdrop_key`): what is painted with it lets the material through.
-    pub key: HBRUSH,
 }
 
 impl Brushes {
@@ -240,13 +238,12 @@ impl Brushes {
                 background: CreateSolidBrush(palette.background.colorref()),
                 sidebar: CreateSolidBrush(palette.sidebar.colorref()),
                 field: CreateSolidBrush(palette.field.colorref()),
-                key: CreateSolidBrush(backdrop_key(palette.dark).colorref()),
             }
         }
     }
 
     pub fn destroy(&self) {
-        for brush in [self.content, self.background, self.sidebar, self.field, self.key] {
+        for brush in [self.content, self.background, self.sidebar, self.field] {
             delete_object(brush);
         }
     }
@@ -413,6 +410,19 @@ pub fn screen_point_over(window: HWND, lparam: LPARAM) -> bool {
     // SAFETY: fills the rectangle it is given; a stale window fails the call and leaves it empty.
     unsafe { GetWindowRect(window, &raw mut rect) };
     inside_any(&[(rect.left, rect.top, rect.right, rect.bottom)], (x, y))
+}
+
+/// Whether the point a mouse button message of `parent` carries in `lparam`, in `parent`'s client coordinates, lies
+/// over the window.
+pub fn client_point_over(parent: HWND, lparam: LPARAM, window: HWND) -> bool {
+    let mut point = POINT { x: lparam.low::<u16>().bits::<i16>().to::<i32>(), y: (lparam >> 16).low::<u16>().bits::<i16>().to::<i32>() };
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: both calls fill the structure they are given; a stale window fails the call and leaves it as it was.
+    unsafe {
+        ClientToScreen(parent, &raw mut point);
+        GetWindowRect(window, &raw mut rect);
+    }
+    inside_any(&[(rect.left, rect.top, rect.right, rect.bottom)], (point.x, point.y))
 }
 
 // -------------------------------------------------------------------------------------- owner-drawn buttons

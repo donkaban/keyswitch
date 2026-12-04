@@ -29,7 +29,7 @@ use ks_engine::rule_editor::{RuleDraft, build_rule, draft_from_rule};
 use ks_ui::hints::{Click, HintView, Place, SettingsPage};
 use serde_json::{Map, Value, json};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, HDC, PAINTSTRUCT};
+use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, HBRUSH, HDC, PAINTSTRUCT};
 use windows_sys::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_LEFT, SS_NOPREFIX, SS_NOTIFY};
 use windows_sys::Win32::UI::Controls::{
     DRAWITEMSTRUCT, SetScrollInfo,
@@ -45,10 +45,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EndDeferWindowPos, GetWindowRect, IDC_ARROW, IsWindowVisible, KillTimer, LBS_NOTIFY, LoadCursorW, LoadIconW,
     MINMAXINFO, MoveWindow, RegisterClassW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBTRACK, SB_TOP, SB_VERT,
     SW_HIDE, SW_SCROLLCHILDREN, SW_SHOW,
-    SWP_NOACTIVATE, SWP_NOZORDER, ScrollWindowEx, SetTimer, SetWindowPos, ShowWindow, WM_COMMAND,
+    SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER, SWP_SHOWWINDOW, ScrollWindowEx, SetTimer, SetWindowPos, ShowWindow, WINDOWPOS, WM_COMMAND,
     WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_MOUSEWHEEL, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
-    WM_TIMER, WM_VSCROLL, WNDCLASSW, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT, WS_EX_LAYERED,
+    WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+    WM_TIMER, WM_VSCROLL, WM_WINDOWPOSCHANGED, WNDCLASSW, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT, WS_EX_LAYERED,
     WS_OVERLAPPEDWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
@@ -58,7 +58,7 @@ use crate::win32_controls::{self as w32, Brushes, Fonts, MessageKind, Themed, sc
 use crate::windows_backend::key_name_exists;
 use crate::windows_native::wide;
 use crate::windows_system::{WindowsApplicationCatalog, open_directory};
-use crate::windows_ui_model::{BackdropSystem, DwmBackdrop, LookChange, WindowBackdrop, dwm_backdrop_request, inside_any, look_change, window_backdrop, windows_system_settings};
+use crate::windows_ui_model::{BackdropSystem, DwmBackdrop, WindowBackdrop, dwm_backdrop_request, inside_any, look_rebuilds, window_backdrop, windows_system_settings};
 use crate::windows_ui_model::{hotkey_problem_text, is_hotkey_setting, settings_window_title, PROMPT_BORDER, UpdateController, SettingSpec, ControlKind, UpdateView, dark_from_apps_use_light_theme, update_view, PAGE_NAMES, UpdateSnapshot, py_str, truthy, Palette, palette, dark_theme, stepped_text, choice_value, parse_number, control_text, status_line, string_list, sorted_casefold, with_application, capture_hint_text, catalog_label, with_word, without, history_row, learning_count_text, rule_row, log_state_text, DiagnosticsInput, diagnostics_text, RESET_BUTTON_LABEL, RESET_BUTTON_HINT, autocorrection_settings, trigger_settings, application_settings, manual_switch_settings, hotkey_settings, update_settings, diagnostic_settings, rule_settings, locations_text};
 
 const LOGGER: &str = "keyswitch.desktop_ui";
@@ -238,6 +238,9 @@ struct Controls {
 struct Resources {
     fonts: Fonts,
     brushes: Brushes,
+    /// The colour key of the sidebar and the pages over a material (`backdrop_key`): what is painted with it lets the
+    /// material through.
+    key: HBRUSH,
 }
 
 struct State {
@@ -607,9 +610,21 @@ impl Ui {
                     (self.services.hints.opened)();
                     let theme = self.theme_setting();
                     self.apply_theme(&theme, true);
-                    self.build();
+                    // The layers over a material are made once the window is on the screen (WM_WINDOWPOSCHANGED): made
+                    // while it is hidden, they stayed empty when it came up, on Windows 11 build 26200.
+                    if !self.has_backdrop() {
+                        self.build();
+                    }
                 } else if wparam == 0 && lparam == 0 {
                     self.release();
+                }
+                None
+            }
+            WM_WINDOWPOSCHANGED if self.has_backdrop() => {
+                // SAFETY: for this message `lparam` points at the structure the system gave.
+                let flags = unsafe { (*lparam.pointer::<WINDOWPOS>()).flags };
+                if flags & SWP_SHOWWINDOW != 0 {
+                    self.build();
                 }
                 None
             }
@@ -628,6 +643,13 @@ impl Ui {
                 // still scrolls the page.
                 let panel = self.pages.borrow().get(self.active.get()).and_then(|page| page.as_ref().map(|page| page.panel))?;
                 w32::screen_point_over(panel, lparam).then(|| w32::send(panel, message, wparam, lparam))
+            }
+            WM_LBUTTONDOWN if self.has_backdrop() => {
+                // A layered window takes the mouse only where it is not the colour key: a click beside the letters of a
+                // page's name passes through the sidebar to the frame, which opens the page the button would.
+                let index = self.controls.borrow().navigation.iter().position(|&button| w32::client_point_over(self.window, lparam, button))?;
+                self.show_page(index);
+                Some(0)
             }
             WM_GETMINMAXINFO => {
                 let dpi = self.dpi.get();
@@ -714,21 +736,18 @@ impl Ui {
     fn apply_look(&self, dark: bool, when_changed: bool) {
         let wanted = window_backdrop(&self.backdrop_setting(), backdrop_system());
         let shown = self.dark.get().map(|shown| (shown, self.backdrop.get()));
-        match look_change(shown, (dark, wanted), when_changed) {
-            LookChange::Nothing => {}
-            LookChange::Material => self.apply_backdrop(wanted),
-            LookChange::Rebuild => {
-                let rebuild = self.built.get();
-                if rebuild {
-                    self.release();
-                }
-                self.dark.set(Some(dark));
-                w32::set_title_bar_dark(self.window, dark);
-                self.apply_backdrop(wanted);
-                if rebuild {
-                    self.build();
-                }
-            }
+        if !look_rebuilds(shown, (dark, wanted), when_changed) {
+            return;
+        }
+        let rebuild = self.built.get();
+        if rebuild {
+            self.release();
+        }
+        self.dark.set(Some(dark));
+        w32::set_title_bar_dark(self.window, dark);
+        self.apply_backdrop(wanted);
+        if rebuild {
+            self.build();
         }
     }
 
@@ -757,7 +776,8 @@ impl Ui {
         self.built.set(true);
         let dark = self.dark.get().unwrap_or(false);
         let dpi = self.dpi.get();
-        *self.resources.borrow_mut() = Some(Resources { fonts: Fonts::new(dpi), brushes: Brushes::new(palette(dark)) });
+        let key = w32::solid_brush(crate::windows_ui_model::backdrop_key(dark, self.backdrop.get()));
+        *self.resources.borrow_mut() = Some(Resources { fonts: Fonts::new(dpi), brushes: Brushes::new(palette(dark)), key });
         self.actions.borrow_mut().clear();
         self.build_sidebar();
         let active = self.active.get();
@@ -789,6 +809,7 @@ impl Ui {
         if let Some(resources) = self.resources.borrow_mut().take() {
             resources.fonts.destroy();
             resources.brushes.destroy();
+            w32::delete_object(resources.key);
         }
     }
 
@@ -940,15 +961,15 @@ impl Ui {
         if self.has_backdrop() {
             // Over the material: the text of the pages, on the colour key.
             w32::set_label_colors(hdc, if muted { palette.muted } else { palette.foreground }.colorref(), self.key_color());
-            return Some(resources.brushes.key.to::<LRESULT>());
+            return Some(resources.key.to::<LRESULT>());
         }
         w32::set_label_colors(hdc, if muted { palette.sidebar_muted } else { palette.sidebar_text }.colorref(), palette.sidebar.colorref());
         Some(resources.brushes.sidebar.to::<LRESULT>())
     }
 
-    /// The colour key of the layers over the material, in the scheme of the window.
+    /// The colour key of the layers over the material, for the scheme and the material of the window.
     fn key_color(&self) -> u32 {
-        crate::windows_ui_model::backdrop_key(self.dark.get().unwrap_or(false)).colorref()
+        crate::windows_ui_model::backdrop_key(self.dark.get().unwrap_or(false), self.backdrop.get()).colorref()
     }
 
     /// The sidebar's layer over the material: the colour key, and the separator under the navigation.
@@ -957,9 +978,10 @@ impl Ui {
             WM_ERASEBKGND => {
                 let hdc = wparam.pointer_mut::<std::ffi::c_void>();
                 let resources = self.resources.borrow();
-                let brushes = &resources.as_ref()?.brushes;
+                let resources = resources.as_ref()?;
+                let brushes = &resources.brushes;
                 let client = w32::client_rect(sidebar);
-                w32::fill_rect(hdc, &client, brushes.key);
+                w32::fill_rect(hdc, &client, resources.key);
                 if let Some(button) = self.controls.borrow().navigation.last().copied() {
                     let dpi = self.dpi.get();
                     let y = window_rect_in(sidebar, button).bottom + scaled(SIDEBAR_SEPARATOR_PADDING_Y_PIXELS, dpi);
@@ -996,7 +1018,7 @@ impl Ui {
                 let palette = resources.brushes.palette;
                 if self.has_backdrop() && !selected {
                     // Over the material the names of the pages are in the colour of the pages' text.
-                    w32::draw_navigation(item, resources.brushes.key, palette.foreground.colorref(), resources.fonts.base, self.dpi.get());
+                    w32::draw_navigation(item, resources.key, palette.foreground.colorref(), resources.fonts.base, self.dpi.get());
                     return;
                 }
                 let color = if selected { palette.accent } else { palette.sidebar };
@@ -1189,7 +1211,7 @@ impl Ui {
         match message {
             WM_ERASEBKGND => {
                 let backdrop = self.has_backdrop();
-                let brush = self.resources.borrow().as_ref().map(|resources| if backdrop { resources.brushes.key } else { resources.brushes.content })?;
+                let brush = self.resources.borrow().as_ref().map(|resources| if backdrop { resources.key } else { resources.brushes.content })?;
                 let rect = w32::client_rect(panel);
                 w32::fill_rect(wparam.pointer_mut::<std::ffi::c_void>(), &rect, brush);
                 Some(1)
@@ -1272,7 +1294,7 @@ impl Ui {
                     if self.has_backdrop() && !self.on_card(&page, control) {
                         // A label on the page's background: the material shows around its letters.
                         w32::set_label_colors(hdc, color.colorref(), self.key_color());
-                        return Some(resources.brushes.key.to::<LRESULT>());
+                        return Some(resources.key.to::<LRESULT>());
                     }
                     w32::set_label_colors(hdc, color.colorref(), palette.content.colorref());
                     return Some(resources.brushes.content.to::<LRESULT>());
@@ -2053,6 +2075,9 @@ struct Layout<'a> {
 }
 
 fn apply_moves(moves: &[(HWND, i32, i32, i32, i32)], scroll: i32) {
+    // Each window moved is painted anew rather than from its old pixels: a text that wraps at another width kept the
+    // pieces of its old lines where they still fell inside the new rectangle.
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
     // SAFETY: the windows are ours; a window that failed to move leaves the batch intact.
     unsafe {
         let mut batch = BeginDeferWindowPos(moves.len().low::<i32>());
@@ -2060,7 +2085,7 @@ fn apply_moves(moves: &[(HWND, i32, i32, i32, i32)], scroll: i32) {
             if batch.is_null() {
                 break;
             }
-            batch = DeferWindowPos(batch, *hwnd, null_mut(), *x, *y - scroll, *w, *h, SWP_NOZORDER | SWP_NOACTIVATE);
+            batch = DeferWindowPos(batch, *hwnd, null_mut(), *x, *y - scroll, *w, *h, flags);
         }
         if !batch.is_null() {
             EndDeferWindowPos(batch);
