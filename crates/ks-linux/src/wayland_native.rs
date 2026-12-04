@@ -38,9 +38,9 @@ use zbus::{MatchRule, Message};
 
 use crate::wayland_access::access_hint;
 use crate::wayland_backend::{NativeKeyEvent, NativeListener, ReadyCallback, WaylandApi, join_within};
-use crate::wayland_constants::{EVDEV_READ_BATCH_EVENTS, EVIOCGID, EVDEV_NAME_BUFFER_BYTES, EVIOCGNAME_256, EVIOCGPHYS_256, EVIOCGBIT_EV_8, EVDEV_SMALL_BITMAP_BYTES, EVIOCGBIT_KEY_96, EVDEV_KEY_BITMAP_BYTES, EVIOCGBIT_REL_8, EVIOCGBIT_ABS_8, UI_SET_EVBIT, EV_SYN, EV_KEY, WAYLAND_UINPUT_MAX_KEYCODE, UI_SET_KEYBIT, EV_LED, WAYLAND_FORWARDED_LEDS, UI_SET_LEDBIT, BUS_I8042, WAYLAND_UINPUT_VENDOR_ID, WAYLAND_UINPUT_PRODUCT_ID, WAYLAND_UINPUT_VERSION, UINPUT_MAX_NAME_BYTES, UI_DEV_SETUP, UI_DEV_CREATE, UI_DEV_DESTROY, EVIOCSCLOCKID, EVIOCGRAB, EVIOCGKEY_96, EVIOCGLED_8, LED_CAPSL, IN_NONBLOCK, IN_CLOEXEC, IN_CREATE, IN_ATTRIB, IN_DELETE, INOTIFY_READ_BUFFER_BYTES, INOTIFY_EVENT_HEADER_BYTES, WAYLAND_REPEAT_DEFAULT_DELAY_MS, UINT32_MODULO_MASK, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, WAYLAND_KEYMAP_WAIT_SECONDS, WAYLAND_XKB_KEYCODE_OFFSET, XKB_KEYSYM_NAME_BUFFER_BYTES, WAYLAND_IPC_TIMEOUT_SECONDS, WAYLAND_SEAT_INTERFACE_MAX_VERSION, WL_SEAT_CAPABILITY_KEYBOARD, WAYLAND_KEYMAP_ROUNDTRIPS, WAYLAND_DBUS_CALL_TIMEOUT_MS, LAYOUT_SWITCH_POLL_SECONDS, SWAY_IPC_HEADER_BYTES, SWAY_IPC_GET_INPUTS, SWAY_IPC_GET_TREE, SWAY_IPC_RUN_COMMAND, SWAY_IPC_SUBSCRIBE, SWAY_IPC_EVENT_INPUT, SWAY_IPC_EVENT_WINDOW, WAYLAND_HELPER_RESTARTS, WAYLAND_HELPER_RESTART_DELAY_SECONDS};
+use crate::wayland_constants::{EVDEV_READ_BATCH_EVENTS, EVIOCGID, EVDEV_NAME_BUFFER_BYTES, EVIOCGNAME_256, EVIOCGPHYS_256, EVIOCGBIT_EV_8, EVDEV_SMALL_BITMAP_BYTES, EVIOCGBIT_KEY_96, EVDEV_KEY_BITMAP_BYTES, EVIOCGBIT_REL_8, EVIOCGBIT_ABS_8, UI_SET_EVBIT, EV_SYN, EV_KEY, EV_REL, WAYLAND_UINPUT_MAX_KEYCODE, UI_SET_KEYBIT, UI_SET_RELBIT, EV_LED, WAYLAND_FORWARDED_LEDS, WAYLAND_POINTER_REL_AXES, EVDEV_BTN_MOUSE, EVDEV_BTN_TASK, UI_SET_LEDBIT, BUS_I8042, WAYLAND_UINPUT_VENDOR_ID, WAYLAND_UINPUT_PRODUCT_ID, WAYLAND_UINPUT_VERSION, UINPUT_MAX_NAME_BYTES, UI_DEV_SETUP, UI_DEV_CREATE, UI_DEV_DESTROY, EVIOCSCLOCKID, EVIOCGRAB, EVIOCGKEY_96, EVIOCGLED_8, LED_CAPSL, IN_NONBLOCK, IN_CLOEXEC, IN_CREATE, IN_ATTRIB, IN_DELETE, INOTIFY_READ_BUFFER_BYTES, INOTIFY_EVENT_HEADER_BYTES, WAYLAND_REPEAT_DEFAULT_DELAY_MS, UINT32_MODULO_MASK, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, WAYLAND_KEYMAP_WAIT_SECONDS, WAYLAND_XKB_KEYCODE_OFFSET, XKB_KEYSYM_NAME_BUFFER_BYTES, WAYLAND_IPC_TIMEOUT_SECONDS, WAYLAND_SEAT_INTERFACE_MAX_VERSION, WL_SEAT_CAPABILITY_KEYBOARD, WAYLAND_KEYMAP_ROUNDTRIPS, WAYLAND_DBUS_CALL_TIMEOUT_MS, LAYOUT_SWITCH_POLL_SECONDS, SWAY_IPC_HEADER_BYTES, SWAY_IPC_GET_INPUTS, SWAY_IPC_GET_TREE, SWAY_IPC_RUN_COMMAND, SWAY_IPC_SUBSCRIBE, SWAY_IPC_EVENT_INPUT, SWAY_IPC_EVENT_WINDOW, WAYLAND_HELPER_RESTARTS, WAYLAND_HELPER_RESTART_DELAY_SECONDS};
 use crate::wayland_desktop::{DesktopWindowInfo, DesktopSnapshot, parse_gnome_state, GNOME_DBUS_NAME, GNOME_DBUS_PATH, GNOME_DBUS_INTERFACE, GNOME_EXTENSIONS_BUS_NAME, GNOME_EXTENSIONS_PATH, GNOME_EXTENSIONS_INTERFACE, GNOME_EXTENSION_UUID, parse_kwin_report, KdeWindowIdMap, KDE_KEYBOARD_BUS_NAME, KDE_KEYBOARD_PATH, KDE_KEYBOARD_INTERFACE, parse_kde_layouts, KWIN_BUS_NAME, KWIN_SCRIPTING_PATH, KWIN_SCRIPTING_INTERFACE, KWIN_SCRIPT_INTERFACE, build_kwin_watcher_script, KwinAction, build_kwin_action_script, encode_sway_ipc, decode_sway_ipc_header, parse_sway_inputs, parse_sway_focused_window, sway_switch_layout_command, find_sway_window_by_pid, sway_popup_move_command, sway_focus_command, detect_desktop_kind, DesktopKind};
-use crate::wayland_helper::{RawInputEvent, InputDeviceInfo, HelperOs, seconds, WaylandInputHelper, Flag, HelperClient, HelperKey, HelperCallbacks, classify_input_device, DeviceRole};
+use crate::wayland_helper::{RawInputEvent, InputDeviceInfo, HelperOs, seconds, WaylandInputHelper, Flag, HelperClient, HelperKey, HelperCallbacks, classify_input_device};
 
 const LOGGER: &str = "keyswitch.wayland_native";
 
@@ -48,6 +48,7 @@ pub const DEV_INPUT_DIR: &str = "/dev/input";
 pub const SYS_INPUT_DIR: &str = "/sys/class/input";
 pub const UINPUT_PATH: &str = "/dev/uinput";
 pub const VIRTUAL_KEYBOARD_NAME: &[u8] = b"KeySwitch Virtual Keyboard";
+pub const VIRTUAL_POINTER_NAME: &[u8] = b"KeySwitch Virtual Pointer";
 
 pub const KWIN_CALLBACK_PATH: &str = "/io/github/olegius88/KeySwitch/KWin";
 pub const KWIN_CALLBACK_IFACE: &str = "io.github.olegius88.KeySwitch.KWin";
@@ -295,6 +296,38 @@ impl HelperOs for LinuxHelperOs {
                 setup.extend_from_slice(&number.low::<u16>().to_ne_bytes());
             }
             let mut name = VIRTUAL_KEYBOARD_NAME.to_vec();
+            name.resize(UINPUT_MAX_NAME_BYTES, 0);
+            setup.extend_from_slice(&name);
+            setup.extend_from_slice(&0u32.to_ne_bytes());
+            ioctl_buffer(fd, UI_DEV_SETUP, &mut setup)?;
+            ioctl_value(fd, UI_DEV_CREATE, 0)
+        })();
+        match setup {
+            Ok(()) => Ok(fd),
+            Err(error) => {
+                let _ = close_raw(fd);
+                Err(error)
+            }
+        }
+    }
+
+    fn create_pointer_uinput(&mut self) -> io::Result<i32> {
+        let fd = open_raw(UINPUT_PATH, libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC)?;
+        let setup = (|| -> io::Result<()> {
+            ioctl_value(fd, UI_SET_EVBIT, libc::c_ulong::from(EV_SYN))?;
+            ioctl_value(fd, UI_SET_EVBIT, libc::c_ulong::from(EV_KEY))?;
+            for button in EVDEV_BTN_MOUSE..=EVDEV_BTN_TASK {
+                ioctl_value(fd, UI_SET_KEYBIT, libc::c_ulong::from(button))?;
+            }
+            ioctl_value(fd, UI_SET_EVBIT, libc::c_ulong::from(EV_REL))?;
+            for axis in WAYLAND_POINTER_REL_AXES {
+                ioctl_value(fd, UI_SET_RELBIT, libc::c_ulong::from(axis))?;
+            }
+            let mut setup = Vec::with_capacity(92);
+            for number in [BUS_I8042, WAYLAND_UINPUT_VENDOR_ID, WAYLAND_UINPUT_PRODUCT_ID, WAYLAND_UINPUT_VERSION] {
+                setup.extend_from_slice(&number.low::<u16>().to_ne_bytes());
+            }
+            let mut name = VIRTUAL_POINTER_NAME.to_vec();
             name.resize(UINPUT_MAX_NAME_BYTES, 0);
             setup.extend_from_slice(&name);
             setup.extend_from_slice(&0u32.to_ne_bytes());
@@ -2254,7 +2287,7 @@ impl WaylandApi for NativeWaylandApi {
             return format!("Нет прав доступа к /dev/uinput: {}", access_hint());
         }
         let keyboards: Vec<InputDeviceInfo> =
-            LinuxHelperOs::new().list_event_devices().into_iter().filter(|info| classify_input_device(info) == DeviceRole::Keyboard).collect();
+            LinuxHelperOs::new().list_event_devices().into_iter().filter(|info| classify_input_device(info).is_keyboard()).collect();
         if !keyboards.is_empty() && !keyboards.iter().any(|info| access(&info.path, libc::R_OK)) {
             return format!("Нет прав чтения клавиатур /dev/input/event*: {}", access_hint());
         }
