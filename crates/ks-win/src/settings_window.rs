@@ -739,22 +739,23 @@ impl Ui {
         }
     }
 
-    fn apply_theme(&self, theme: &str, when_changed: bool) {
-        self.apply_look(dark_theme(theme, system_dark), when_changed);
+    /// Whether the controls were made again.
+    fn apply_theme(&self, theme: &str, when_changed: bool) -> bool {
+        self.apply_look(dark_theme(theme, system_dark), when_changed)
     }
 
-    /// The scheme stays, the background is asked again: of the setting and of the system.
-    fn refresh_backdrop(&self) {
-        if let Some(dark) = self.dark.get() {
-            self.apply_look(dark, true);
-        }
+    /// The scheme stays, the background is asked again: of the setting and of the system. Whether the controls were made
+    /// again.
+    fn refresh_backdrop(&self) -> bool {
+        self.dark.get().is_some_and(|dark| self.apply_look(dark, true))
     }
 
-    fn apply_look(&self, dark: bool, when_changed: bool) {
+    /// Whether the controls were made again: those of a window that is not built yet are made when it is shown.
+    fn apply_look(&self, dark: bool, when_changed: bool) -> bool {
         let wanted = window_backdrop(&self.backdrop_setting(), backdrop_system());
         let shown = self.dark.get().map(|shown| (shown, self.backdrop.get()));
         if !look_rebuilds(shown, (dark, wanted), when_changed) {
-            return;
+            return false;
         }
         let rebuild = self.built.get();
         if rebuild {
@@ -766,6 +767,7 @@ impl Ui {
         if rebuild {
             self.build();
         }
+        rebuild
     }
 
     /// Asks DWM for the material, only when it changes; one Windows refuses leaves the window solid.
@@ -1640,8 +1642,16 @@ impl Ui {
         }
     }
 
+    /// The look goes first: when it makes the controls again, they take the stored values as they are made, and the old
+    /// ones are left alone. Laid out again just before they went, the old page lost its background at once and had no
+    /// time to paint the cards over it: over a material, the material showed through the cards (where the reset button
+    /// hid, or the whole card) for as long as the new controls took to make.
     fn apply_setting(&self, path: &str, value: &Value) {
         if path == "*" {
+            let theme = self.theme_setting();
+            if self.apply_theme(&theme, false) {
+                return;
+            }
             let paths: Vec<String> = self.settings_controls.borrow().iter().map(|setting| setting.spec.path.clone()).collect();
             for path in paths {
                 let value = self.settings().get(&path);
@@ -1649,19 +1659,22 @@ impl Ui {
                 self.update_modified(&path);
             }
             self.relayout_all();
-            let theme = self.theme_setting();
-            self.apply_theme(&theme, false);
             self.refresh_exclusion_lists();
+            return;
+        }
+        let rebuilt = match path {
+            "appearance.theme" => self.apply_theme(&py_str(value), false),
+            _ if path == ks_config::constants::APPEARANCE_BACKDROP.path() => self.refresh_backdrop(),
+            _ => false,
+        };
+        if rebuilt {
             return;
         }
         self.update_modified(path);
         self.apply_control_value(path, Some(value));
         self.relayout_all();
-        match path {
-            "appearance.theme" => self.apply_theme(&py_str(value), false),
-            _ if path == ks_config::constants::APPEARANCE_BACKDROP.path() => self.refresh_backdrop(),
-            "exclusions.applications" | "exclusions.words" => self.refresh_exclusion_lists(),
-            _ => {}
+        if matches!(path, "exclusions.applications" | "exclusions.words") {
+            self.refresh_exclusion_lists();
         }
     }
 
