@@ -5,6 +5,9 @@
 #![expect(clippy::disallowed_types, clippy::disallowed_macros, clippy::disallowed_methods, reason = "temporary: these tests still build and read their JSON as untyped trees; step 7 of the strict-json plan types them and removes this")]
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::Arc;
@@ -24,6 +27,7 @@ use ks_linux::gtk_hint::{HintCalls, HintClicked, HintDriver, HintScreen};
 use ks_linux::gtk_model::{HOTKEY_PROBLEM_CSS_CLASS, HINT_ACTION_NEVER, HINT_ACTION_OPEN, HINT_PLACE_ATTEMPTS, HINT_PLACE_RETRY_MS, HINT_WINDOW_TITLE};
 use ks_linux::gtk_prompt::PromptAnchor;
 use ks_linux::gtk_window::{MainWindow, ModelInfo};
+use ks_linux::sound::{Playing, SoundOutput};
 use ks_linux::tray::TrayAction;
 use ks_ui::hints::catalogue::LAYOUT_SWITCH_KEY_TITLE;
 use ks_ui::hints::{Click, CorrectionInfo, EngineInput, HINT_OK_LABEL, HintPresenter, HintView, Hints, Moment, Opens, Place, RUNNING_PLATFORM, SettingsPage};
@@ -496,6 +500,93 @@ fn app_calls() {
     pump(200);
 }
 
+/// What the sound thread was asked, in order.
+static SOUNDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn heard(line: String) {
+    SOUNDS.lock().unwrap().push(line);
+}
+
+/// A sound that has played.
+struct Played;
+
+impl Playing for Played {
+    fn finished(&mut self) -> Option<bool> {
+        Some(true)
+    }
+
+    fn stop(&mut self) {}
+}
+
+/// The sound of the test: it plays nothing and says what it was asked. No player program is there, and libcanberra
+/// plays a file called `plays.wav` alone.
+struct QuietSound;
+
+impl SoundOutput for QuietSound {
+    fn play_event(&mut self, event: &str, _theme: &str) -> Option<Box<dyn Playing>> {
+        heard(format!("event {event}"));
+        None
+    }
+
+    fn play_file(&mut self, path: &Path) -> Option<Box<dyn Playing>> {
+        heard(format!("canberra {}", path.file_name().unwrap().to_string_lossy()));
+        path.ends_with("plays.wav").then(|| -> Box<dyn Playing> { Box::new(Played) })
+    }
+
+    fn run(&mut self, program: &str, arguments: &[&OsStr]) -> Option<Box<dyn Playing>> {
+        heard(format!("{program} {}", Path::new(arguments.last().unwrap()).file_name().unwrap().to_string_lossy()));
+        None
+    }
+
+    fn file_exists(&self, path: &Path) -> bool {
+        path.is_file()
+    }
+
+    fn beep(&mut self) {
+        heard("beep".to_owned());
+    }
+}
+
+/// The file chooser of the test: a path the settings cannot keep, then one they can.
+fn choose_quietly(_parent: &adw::ApplicationWindow, chosen: fn(&Path)) {
+    chosen(Path::new(OsStr::from_bytes(b"/nonexistent/\xff.wav")));
+    chosen(Path::new("/nonexistent/chosen.wav"));
+}
+
+/// Waits until the sound thread has been asked `count` things.
+fn wait_for_sounds(count: usize) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while SOUNDS.lock().unwrap().len() < count && Instant::now() < until {
+        pump(5);
+    }
+}
+
+/// The correction sound from the settings button: a chosen file plays by the first way that plays it, one that does not
+/// play is reported and the default sound (on X11 the display's bell) rings instead; with no file the bell rings as it
+/// always did, without the sound thread.
+fn sounds() {
+    pump(100);
+    let folder = ks_config::history::data_dir();
+    let (plays, silent) = (folder.join("plays.wav"), folder.join("silent.wav"));
+    for file in [&plays, &silent] {
+        std::fs::write(file, b"RIFF").unwrap();
+    }
+    SOUNDS.lock().unwrap().clear();
+    gtk_app::set_sound_file(plays.to_str().unwrap());
+    gtk_app::preview_sound();
+    wait_for_sounds(3);
+    gtk_app::set_sound_file(silent.to_str().unwrap());
+    gtk_app::preview_sound();
+    wait_for_sounds(7);
+    gtk_app::set_sound_file("");
+    gtk_app::preview_sound();
+    pump(50);
+    assert_eq!(
+        *SOUNDS.lock().unwrap(),
+        ["pw-play plays.wav", "paplay plays.wav", "canberra plays.wav", "pw-play silent.wav", "paplay silent.wav", "canberra silent.wav", "beep"]
+    );
+}
+
 /// The offer of a rule, in every way it can go.
 fn offers(app: &Rc<gtk_app::App>) {
     let prompt = || LearningPrompt { source_group: 0, target_group: 1, original: "ghbdtn".to_owned(), replacement: "привет".to_owned(), application: "firefox".to_owned(), action: RuleAction::Convert };
@@ -507,6 +598,8 @@ fn offers(app: &Rc<gtk_app::App>) {
         }
     }
     gtk_app::beep_on(None);
+    gtk_app::beep_on(gdk::Display::default());
+    sounds();
     // Anchors on no monitor, off each edge.
     for (x, y) in [(10, 10), (-5, 10), (99_999, 10), (10, -5), (10, 99_999)] {
         app.apply_learning_prompt(Some(prompt()), Some(PromptAnchor { x, y, window: Some(5) }));
@@ -764,7 +857,7 @@ fn single_keys() -> Result<(), String> {
 }
 
 /// A hint to draw, as the hints hand one out.
-fn drawn_hint(settings: &Arc<SettingsStore>, folder: &std::path::Path, origin: Instant) -> HintView {
+fn drawn_hint(settings: &Arc<SettingsStore>, folder: &Path, origin: Instant) -> HintView {
     let mut hints = Hints::<PromptAnchor>::start(settings.clone(), folder, RUNNING_PLATFORM, &Moment::now(origin, 0));
     hints.settings_opened();
     let mut view = hints.settings_card(SettingsPage::Overview, &Moment::now(origin, 0)).expect("a new folder has not shown the card");
@@ -944,7 +1037,7 @@ fn hints(app: &Rc<gtk_app::App>) {
     };
     let card_with = |control| shown(Place::Settings { page: SettingsPage::System, control }, "hint-of-a-test");
     gtk_app::with_window(|window| {
-        for card in [shown(Place::Caret, "hint-of-a-test"), card_with(None), card_with(Some("nothing.at.all")), card_with(Some("general.sound")), card_with(Some("detection.minimum_length")), card_with(Some("detection.layout_switch_key"))] {
+        for card in [shown(Place::Caret, "hint-of-a-test"), card_with(None), card_with(Some("nothing.at.all")), card_with(Some("general.sound")), card_with(Some("general.sound_file")), card_with(Some("detection.minimum_length")), card_with(Some("detection.layout_switch_key"))] {
             window.show_hint_card("system", &card, &clicked);
             window.remove_hint_card(card.id);
         }
@@ -955,7 +1048,7 @@ fn hints(app: &Rc<gtk_app::App>) {
 }
 
 /// The timer of the hints: running while a hint waits or shows, and only then, with what the engine reports in the real order.
-fn hint_driver(app: &Rc<gtk_app::App>, settings: &Arc<SettingsStore>, folder: &std::path::Path, view: &HintView) {
+fn hint_driver(app: &Rc<gtk_app::App>, settings: &Arc<SettingsStore>, folder: &Path, view: &HintView) {
     let origin = Instant::now();
     std::fs::create_dir_all(folder).unwrap();
     std::fs::write(folder.join("hints.json"), format!(r#"{{"last_run_version": "{}"}}"#, ks_config::logsetup::VERSION)).unwrap();
@@ -1139,7 +1232,7 @@ fn application_calls() {
 }
 
 /// The desktop entries of the programs a person can choose from, and what opens a page or a folder.
-fn programs(folder: &std::path::Path) {
+fn programs(folder: &Path) {
     let applications = folder.join("xdg/applications");
     std::fs::create_dir_all(&applications).unwrap();
     let entry = |name: &str, lines: &str| std::fs::write(applications.join(format!("{name}.desktop")), format!("[Desktop Entry]\nType=Application\nExec=/bin/true %u\n{lines}\n")).unwrap();
@@ -1184,7 +1277,7 @@ fn child(kind: &str) -> i32 {
     }
 }
 
-fn run_child(kind: &str, folder: &std::path::Path, change: impl FnOnce(&mut std::process::Command, &std::path::Path)) {
+fn run_child(kind: &str, folder: &Path, change: impl FnOnce(&mut std::process::Command, &Path)) {
     let place = folder.join(kind);
     std::fs::create_dir_all(&place).unwrap();
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
@@ -1265,6 +1358,8 @@ fn main() {
     });
     let watcher = support::Watcher::new().unwrap();
     let _ = NOTIFICATIONS.set(Notifications::start());
+    // The children start with the system's own sound and never play it; this run plays nothing.
+    gtk_app::use_sound_system(gtk_app::SoundSystem { output: Box::new(|| -> Box<dyn SoundOutput> { Box::new(QuietSound) }), choose_file: choose_quietly });
     let code = gtk_app::run(false, false);
     drop(watcher);
     // Asked once it has gone, and the window's style with no display to go on.

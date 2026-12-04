@@ -86,3 +86,59 @@ pub const GTK_GL_OFF: (&str, &str) = ("GDK_DISABLE", "gl");
 pub const GTK_GL_OFF_BEFORE_SWITCH: (&str, &str) = ("GDK_DEBUG", "gl-disable");
 pub const GTK_RENDERER_VARIABLE: &str = "GSK_RENDERER";
 pub const GTK_RENDERER_WITHOUT_GL: &str = "cairo";
+
+/// The correction sound (`sound`). What the settings window adds when a chosen file did not play: the formats the players
+/// and libcanberra read best (libcanberra reads WAV and Ogg Vorbis alone).
+pub const SOUND_FILE_FORMATS: &str = "Надёжнее всего файлы WAV и OGG.";
+/// How often the sound thread looks whether a player has finished, and whether a new sound or the end has come.
+pub const SOUND_POLL_MS: u64 = 20;
+/// How long closing the program waits for the sound thread to stop what plays. It notices within `SOUND_POLL_MS`; a thread
+/// held inside libcanberra (its PulseAudio driver waits for the sound server) is left behind, and the program ends without it.
+pub const SOUND_CLOSE_WAIT_SECONDS: f64 = 0.5;
+/// The event of the user's sound theme played when no file is set (the freedesktop.org sound naming specification).
+pub const SOUND_THEME_EVENT: &str = "bell";
+/// Files of the common sound themes, tried when the theme's event does not play.
+pub const SYSTEM_SOUND_FILES: [&str; 4] = [
+    "/usr/share/sounds/freedesktop/stereo/bell.oga",
+    "/usr/share/sounds/freedesktop/stereo/message.oga",
+    "/usr/share/sounds/ocean/stereo/bell.oga",
+    "/usr/share/sounds/oxygen/stereo/Oxygen-Sys-App-Message.ogg",
+];
+/// The players of a sound file, in the order they are tried: PipeWire's and PulseAudio's read the file with libsndfile
+/// and fail on one it cannot read. ALSA's `aplay` plays a file it does not recognise as raw noise and still ends well
+/// even when told the file is a WAV (`-t wav`), so it plays the program's own chime alone.
+pub const SOUND_FILE_PLAYERS: [&str; 2] = ["pw-play", "paplay"];
+pub const CHIME_PLAYER: &str = "aplay";
+pub const CHIME_PLAYER_ARGUMENTS: [&str; 3] = ["-q", "-t", "wav"];
+/// The extensions the file chooser offers first: what libsndfile and libcanberra read.
+pub const SOUND_FILE_SUFFIXES: [&str; 6] = ["wav", "ogg", "oga", "flac", "opus", "mp3"];
+/// The program's own chime, written once into its data folder: a short soft tone with a quick rise and a linear fall.
+pub const CHIME_FILE_NAME: &str = "correction-chime.wav";
+pub const CHIME_SAMPLE_RATE_HZ: u32 = 22_050;
+pub const CHIME_DURATION_MS: u32 = 55;
+pub const CHIME_ATTACK_MS: u32 = 4;
+pub const CHIME_PITCH_HZ: f64 = 880.0;
+pub const CHIME_AMPLITUDE: f64 = 12_000.0;
+pub const MILLISECONDS_PER_SECOND: u32 = 1000;
+/// A canonical PCM WAV file: the RIFF header with its `fmt ` chunk is this long, of which the size field counts all but
+/// the first eight bytes; the `fmt ` chunk's body; the PCM format tag; one channel of 16-bit samples.
+pub const WAV_HEADER_BYTES: u32 = 44;
+pub const WAV_RIFF_PREAMBLE_BYTES: u32 = 8;
+pub const WAV_FMT_CHUNK_BYTES: u32 = 16;
+pub const WAV_FORMAT_PCM: u16 = 1;
+pub const WAV_CHANNELS: u16 = 1;
+pub const WAV_BITS_PER_SAMPLE: u16 = 16;
+/// The one count of bits in a byte of this crate: for the samples of the chime, and for the key bitmaps of evdev
+/// (`wayland_native`).
+pub const BITS_PER_BYTE: usize = 8;
+/// libcanberra, opened when the first sound needs it: its library, the id of every sound the program plays through it
+/// (to ask whether it still plays and to stop it), and the properties of a sound (`canberra.h`).
+pub const CANBERRA_LIBRARY: &str = "libcanberra.so.0";
+pub const CANBERRA_SOUND_ID: u32 = 1;
+pub const CANBERRA_APPLICATION_ID: &std::ffi::CStr = c"application.id";
+pub const CANBERRA_APPLICATION_NAME: &std::ffi::CStr = c"application.name";
+pub const CANBERRA_EVENT_ID: &std::ffi::CStr = c"event.id";
+pub const CANBERRA_MEDIA_FILENAME: &std::ffi::CStr = c"media.filename";
+pub const CANBERRA_MEDIA_ROLE: &std::ffi::CStr = c"media.role";
+pub const CANBERRA_EVENT_ROLE: &std::ffi::CStr = c"event";
+pub const CANBERRA_THEME_NAME: &std::ffi::CStr = c"canberra.xdg-theme.name";
