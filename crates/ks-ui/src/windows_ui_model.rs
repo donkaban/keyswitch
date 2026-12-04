@@ -9,7 +9,8 @@ use std::sync::{Mutex, PoisonError};
 
 use ks_config::app_quirks::MENTION_HEADS;
 use ks_config::constants::{
-    DETECTION_BOTH_SHIFTS_TOGGLE, DETECTION_CONVERT_LAST_KEY, DETECTION_DOUBLE_TAP_CONVERTS, DETECTION_REMEMBER_RETYPED, GENERAL_SOUND_FILE, HINTS_SETTING,
+    APPEARANCE_BACKDROP, APPEARANCE_BACKDROP_ACRYLIC, APPEARANCE_BACKDROP_MICA, APPEARANCE_BACKDROP_SOLID, APPEARANCE_THEME, DETECTION_BOTH_SHIFTS_TOGGLE,
+    DETECTION_CONVERT_LAST_KEY, DETECTION_DOUBLE_TAP_CONVERTS, DETECTION_REMEMBER_RETYPED, GENERAL_SOUND_FILE, HINTS_SETTING,
     HOTKEYS_CONVERT_LAST,
 };
 use ks_config::history::HistoryEntry;
@@ -37,7 +38,9 @@ use crate::tray_model::AUTO_SWITCH_LABEL;
 use crate::constants::{
     CONFIDENCE_SETTING_STEP, CONVERT_HOTKEY_NAME, CORRECTION_SOUND_LONGEST_SECONDS, HISTORY_LIMIT_SETTING_MAX, HISTORY_LIMIT_SETTING_MIN,
     HISTORY_LIMIT_SETTING_STEP, NUMBER_DISPLAY_DECIMAL_PLACES, PAUSE_DELAY_SETTING_STEP_SECONDS, RIFF_FIELD_BYTES, RIFF_WAVE_HEADER_BYTES,
-    SOUND_DEFAULT_LABEL, UPDATE_CHECK_INTERVAL_MS, WAVE_FORMAT_MIN_BYTES, WINDOWS_SOUND_HEADER_BYTES, WINDOWS_SOUND_PATH_MAX_CHARACTERS,
+    SOUND_DEFAULT_LABEL, UPDATE_CHECK_INTERVAL_MS, WAVE_FORMAT_MIN_BYTES, WINDOWS_ACRYLIC_KEY_DARK, WINDOWS_ACRYLIC_KEY_LIGHT,
+    WINDOWS_BACKDROP_MIN_BUILD, WINDOWS_BACKDROP_MIN_MAJOR, WINDOWS_MICA_KEY_DARK, WINDOWS_MICA_KEY_LIGHT, WINDOWS_SOUND_HEADER_BYTES,
+    WINDOWS_SOUND_PATH_MAX_CHARACTERS,
 };
 
 /// The titles of the pages the hints name (`hints`); the GTK window's pages have the same titles, and the macOS window
@@ -484,6 +487,116 @@ pub fn system_settings() -> Vec<SettingSpec> {
     ]
 }
 
+/// The background of the Windows settings window (`appearance.backdrop`) as the window draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowBackdrop {
+    /// The program's own opaque colours, as before the setting existed.
+    Solid,
+    Mica,
+    /// Acrylic, which the window calls glass.
+    Acrylic,
+}
+
+/// What the system says of the things a backdrop depends on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackdropSystem {
+    /// The version and build `RtlGetVersion` reports.
+    pub major: u32,
+    pub build: u32,
+    /// `EnableTransparency` of the user's personalisation: 0 while the transparency effects are off, None when Windows
+    /// keeps no such value or it cannot be read.
+    pub transparency: Option<i64>,
+    /// A contrast theme is on (`SPI_GETHIGHCONTRAST`).
+    pub high_contrast: bool,
+}
+
+/// Windows draws a system backdrop behind a whole window from Windows 11 22H2 on; an older Windows has no use for the
+/// setting, and the window does not show it there.
+#[must_use]
+pub fn backdrop_supported(major: u32, build: u32) -> bool {
+    (major, build) >= (WINDOWS_BACKDROP_MIN_MAJOR, WINDOWS_BACKDROP_MIN_BUILD)
+}
+
+/// The background the window gets: the one chosen where Windows draws it, and the program's own opaque colours where it
+/// does not, while the transparency effects are off, and in a contrast theme, where Windows itself shows the colour of
+/// the user's theme in place of the material.
+#[must_use]
+pub fn window_backdrop(setting: &str, system: BackdropSystem) -> WindowBackdrop {
+    if !backdrop_supported(system.major, system.build) || system.transparency == Some(0) || system.high_contrast {
+        return WindowBackdrop::Solid;
+    }
+    match setting {
+        APPEARANCE_BACKDROP_MICA => WindowBackdrop::Mica,
+        APPEARANCE_BACKDROP_ACRYLIC => WindowBackdrop::Acrylic,
+        _ => WindowBackdrop::Solid,
+    }
+}
+
+/// What the window has asked of DWM for its system backdrop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DwmBackdrop {
+    /// Nothing yet: the window has what every window has, the default material and a client area of its own.
+    Untouched,
+    /// Back to that default after a material: `DWMSBT_AUTO`, the frame no longer extended into the client area.
+    Default,
+    /// Mica (`DWMSBT_MAINWINDOW`) or Acrylic (`DWMSBT_TRANSIENTWINDOW`) behind the whole window, the frame extended over
+    /// the client area.
+    Mica,
+    Acrylic,
+}
+
+/// What to ask of DWM for the window to show `wanted` after it last asked for `applied`, or None when nothing changes: a
+/// window that has never had a material is left as it is, so the solid background calls DWM no more than before.
+#[must_use]
+pub fn dwm_backdrop_request(wanted: WindowBackdrop, applied: DwmBackdrop) -> Option<DwmBackdrop> {
+    let target = match (wanted, applied) {
+        (WindowBackdrop::Solid, DwmBackdrop::Untouched) => return None,
+        (WindowBackdrop::Solid, _) => DwmBackdrop::Default,
+        (WindowBackdrop::Mica, _) => DwmBackdrop::Mica,
+        (WindowBackdrop::Acrylic, _) => DwmBackdrop::Acrylic,
+    };
+    (target != applied).then_some(target)
+}
+
+/// Whether a new look, the scheme (dark or not) and the background, makes the settings window build its controls
+/// again: `shown` is what the window has, None before it has any, and `when_changed` false asks for it even when nothing
+/// changed, as a reset of all settings does. Every change of the background counts: the pages are other windows over a
+/// material than over the solid colour, and each material has its own colour key (`backdrop_key`).
+#[must_use]
+pub fn look_rebuilds(shown: Option<(bool, WindowBackdrop)>, wanted: (bool, WindowBackdrop), when_changed: bool) -> bool {
+    !when_changed || shown != Some(wanted)
+}
+
+/// Whether a setting is one of the look of the settings window, its scheme or its background: a change of it may make
+/// the controls again, so the window leaves the old ones alone until it knows.
+#[must_use]
+pub fn changes_look(path: &str) -> bool {
+    path == APPEARANCE_THEME.path() || path == APPEARANCE_BACKDROP.path()
+}
+
+/// Whether `point` lies in one of `rects`, each `(left, top, right, bottom)` with the right and bottom edges outside, as
+/// a Windows rectangle has them.
+#[must_use]
+pub fn inside_any(rects: &[(i32, i32, i32, i32)], point: (i32, i32)) -> bool {
+    let (x, y) = point;
+    rects.iter().any(|&(left, top, right, bottom)| (left..right).contains(&x) && (top..bottom).contains(&y))
+}
+
+/// The colour the parts of the window over the material are painted in, the key Windows makes transparent in them. It
+/// is next to the plain colour Windows shows for the material in the scheme, so the soft edges of text drawn on it,
+/// which mix the text's colour with this one, blend into the material and leave no dark or light rim. The solid
+/// background has no layers and no key; it gets Mica's.
+#[must_use]
+pub fn backdrop_key(dark: bool, backdrop: WindowBackdrop) -> Rgb {
+    let [red, green, blue] = match (backdrop, dark) {
+        (WindowBackdrop::Acrylic, false) => WINDOWS_ACRYLIC_KEY_LIGHT,
+        (WindowBackdrop::Acrylic, true) => WINDOWS_ACRYLIC_KEY_DARK,
+        (WindowBackdrop::Solid | WindowBackdrop::Mica, false) => WINDOWS_MICA_KEY_LIGHT,
+        (WindowBackdrop::Solid | WindowBackdrop::Mica, true) => WINDOWS_MICA_KEY_DARK,
+    };
+    Rgb(red, green, blue)
+}
+
 /// What the description of `general.sound_file` says: Windows plays WAV files alone (`PlaySound`), macOS whatever its
 /// `NSSound` reads.
 fn sound_file_description(windows: bool) -> String {
@@ -494,14 +607,33 @@ fn sound_file_description(windows: bool) -> String {
     )
 }
 
-/// The page of the system settings as the Windows window shows it: the sound file is a WAV there.
+/// The page of the system settings as the Windows window shows it: the sound file is a WAV there, and the background
+/// of the window comes under the scheme on a Windows that can draw a material (`backdrop_supported`).
 #[must_use]
-pub fn windows_system_settings() -> Vec<SettingSpec> {
+pub fn windows_system_settings(major: u32, build: u32) -> Vec<SettingSpec> {
     let mut specs = system_settings();
     for spec in specs.iter_mut().filter(|spec| spec.path == GENERAL_SOUND_FILE.path()) {
         spec.description = sound_file_description(true);
     }
+    if backdrop_supported(major, build) {
+        let position = specs.iter().position(|spec| spec.path == APPEARANCE_THEME.path()).map_or(specs.len(), |index| index + 1);
+        specs.insert(position, windows_backdrop_setting());
+    }
     specs
+}
+
+/// The Windows-only backdrop choice inserted after `appearance.theme` on Windows settings pages.
+#[must_use]
+pub fn windows_backdrop_setting() -> SettingSpec {
+    choice(
+        spec(
+            APPEARANCE_BACKDROP.path(),
+            "Фон окна",
+            "Сплошной фон, Mica (непрозрачный фон в тон обоев) или стекло (Acrylic). Когда окно не в фокусе, при выключенных эффектах прозрачности и в режиме высокой контрастности фон сплошной.",
+            Choice,
+        ),
+        &[(APPEARANCE_BACKDROP_SOLID, "Сплошной"), (APPEARANCE_BACKDROP_MICA, "Mica"), (APPEARANCE_BACKDROP_ACRYLIC, "Стекло (Acrylic)")],
+    )
 }
 
 /// Why Windows will not play the sound file at `path` (`PlaySound`), in words for the user; None when nothing stands in
@@ -1094,12 +1226,12 @@ mod tests {
     #[test]
     fn the_sound_file_says_what_plays_and_for_how_long() {
         let everywhere = find(&system_settings(), "general.sound_file").description.clone();
-        let windows = find(&windows_system_settings(), "general.sound_file").description.clone();
+        let windows = find(&windows_system_settings(10, WINDOWS_BACKDROP_MIN_BUILD), "general.sound_file").description.clone();
         assert_eq!(everywhere, "Звуковой файл для сигнала исправления; пустое поле — системный звук. Длинный файл обрывается через 5 секунд.");
         assert_eq!(windows, "Файл WAV для сигнала исправления (другие форматы Windows не играет); пустое поле — системный звук. Длинный файл обрывается через 5 секунд.");
-        // The rest of the page is the same on both.
+        // The rest of the page is the same on both, on a Windows that has no background row.
         let others = |specs: Vec<SettingSpec>| specs.into_iter().filter(|spec| spec.path != "general.sound_file").map(|spec| spec.description).collect::<Vec<_>>();
-        assert_eq!(others(system_settings()), others(windows_system_settings()));
+        assert_eq!(others(system_settings()), others(windows_system_settings(10, WINDOWS_BACKDROP_MIN_BUILD - 1)));
     }
 
     #[test]
@@ -1278,6 +1410,7 @@ mod tests {
             rule_settings(),
             diagnostic_settings(),
             application_settings(),
+            vec![windows_backdrop_setting()],
         ];
         let mut count = 0;
         for group in &groups {
@@ -1286,7 +1419,116 @@ mod tests {
                 count += 1;
             }
         }
-        assert_eq!(count, 18 + 1 + 6 + 10 + 12 + 2 + 1 + 1 + 1);
+        assert_eq!(count, 18 + 1 + 6 + 10 + 12 + 2 + 1 + 1 + 1 + 1);
+    }
+
+    #[test]
+    fn window_backdrop_requires_windows_11_22h2_or_newer() {
+        let on = |major, build| BackdropSystem { major, build, transparency: Some(1), high_contrast: false };
+        assert_eq!(window_backdrop("mica", on(6, 9_600)), WindowBackdrop::Solid);
+        assert_eq!(window_backdrop("mica", on(10, 19_045)), WindowBackdrop::Solid);
+        assert_eq!(window_backdrop("acrylic", on(10, 22_000)), WindowBackdrop::Solid);
+        assert_eq!(window_backdrop("acrylic", on(10, WINDOWS_BACKDROP_MIN_BUILD - 1)), WindowBackdrop::Solid);
+        assert_eq!(window_backdrop("mica", on(10, WINDOWS_BACKDROP_MIN_BUILD)), WindowBackdrop::Mica);
+        assert_eq!(window_backdrop("acrylic", on(10, 26_100)), WindowBackdrop::Acrylic);
+        assert_eq!(window_backdrop("solid", on(10, 26_100)), WindowBackdrop::Solid);
+        assert_eq!(window_backdrop("unknown", on(10, 26_100)), WindowBackdrop::Solid);
+        assert_eq!(window_backdrop("mica", on(11, 100)), WindowBackdrop::Mica);
+        assert!(!backdrop_supported(10, 22_000));
+        assert!(backdrop_supported(10, 26_200));
+        let backdrop = windows_backdrop_setting();
+        assert_eq!(backdrop.path, "appearance.backdrop");
+        assert_eq!(control_text(&backdrop, Some(&json!("solid"))), "Сплошной");
+        assert_eq!(control_text(&backdrop, Some(&json!("mica"))), "Mica");
+        assert_eq!(control_text(&backdrop, Some(&json!("acrylic"))), "Стекло (Acrylic)");
+        assert_eq!(default_settings(Some("windows"))["appearance"]["backdrop"], json!("solid"));
+    }
+
+    #[test]
+    fn the_background_row_follows_the_scheme_only_where_windows_draws_a_material() {
+        let paths = |specs: Vec<SettingSpec>| specs.into_iter().map(|spec| spec.path).collect::<Vec<_>>();
+        let shared = paths(system_settings());
+        assert_eq!(paths(windows_system_settings(10, 19_045)), shared);
+        assert_eq!(paths(windows_system_settings(10, WINDOWS_BACKDROP_MIN_BUILD - 1)), shared);
+        let windows_11 = paths(windows_system_settings(10, WINDOWS_BACKDROP_MIN_BUILD));
+        let theme = windows_11.iter().position(|path| path == "appearance.theme").unwrap();
+        assert_eq!(windows_11[theme + 1], "appearance.backdrop");
+        assert_eq!(windows_11.len(), shared.len() + 1);
+    }
+
+    #[test]
+    fn window_backdrop_is_solid_without_transparency_and_in_a_contrast_theme() {
+        let system = BackdropSystem { major: 10, build: 26_200, transparency: Some(1), high_contrast: false };
+        assert_eq!(window_backdrop("acrylic", system), WindowBackdrop::Acrylic);
+        // No value kept is Windows' own default, the effects on.
+        assert_eq!(window_backdrop("mica", BackdropSystem { transparency: None, ..system }), WindowBackdrop::Mica);
+        assert_eq!(window_backdrop("mica", BackdropSystem { transparency: Some(0), ..system }), WindowBackdrop::Solid);
+        assert_eq!(window_backdrop("acrylic", BackdropSystem { high_contrast: true, ..system }), WindowBackdrop::Solid);
+    }
+
+    #[test]
+    fn dwm_is_asked_only_for_a_change_and_never_for_a_window_that_never_had_a_material() {
+        use DwmBackdrop::{Acrylic, Default, Mica, Untouched};
+        assert_eq!(dwm_backdrop_request(WindowBackdrop::Solid, Untouched), None);
+        assert_eq!(dwm_backdrop_request(WindowBackdrop::Solid, Default), None);
+        assert_eq!(dwm_backdrop_request(WindowBackdrop::Solid, Mica), Some(Default));
+        assert_eq!(dwm_backdrop_request(WindowBackdrop::Solid, Acrylic), Some(Default));
+        assert_eq!(dwm_backdrop_request(WindowBackdrop::Mica, Untouched), Some(Mica));
+        assert_eq!(dwm_backdrop_request(WindowBackdrop::Mica, Mica), None);
+        assert_eq!(dwm_backdrop_request(WindowBackdrop::Mica, Acrylic), Some(Mica));
+        assert_eq!(dwm_backdrop_request(WindowBackdrop::Acrylic, Default), Some(Acrylic));
+        assert_eq!(dwm_backdrop_request(WindowBackdrop::Acrylic, Acrylic), None);
+    }
+
+    #[test]
+    fn a_new_look_rebuilds_the_controls_only_when_the_scheme_or_the_background_changes() {
+        use WindowBackdrop::{Acrylic, Mica, Solid};
+        assert!(look_rebuilds(None, (false, Solid), true));
+        assert!(!look_rebuilds(Some((false, Solid)), (false, Solid), true));
+        assert!(look_rebuilds(Some((false, Solid)), (false, Solid), false));
+        assert!(look_rebuilds(Some((false, Mica)), (true, Mica), true));
+        assert!(look_rebuilds(Some((false, Solid)), (false, Mica), true));
+        assert!(look_rebuilds(Some((true, Acrylic)), (true, Solid), true));
+        assert!(look_rebuilds(Some((true, Mica)), (true, Acrylic), true));
+        assert!(!look_rebuilds(Some((true, Acrylic)), (true, Acrylic), true));
+    }
+
+    #[test]
+    fn the_scheme_and_the_background_are_the_settings_of_the_look() {
+        assert!(changes_look(APPEARANCE_THEME.path()) && changes_look(APPEARANCE_BACKDROP.path()));
+        assert!(!changes_look(DETECTION_BOTH_SHIFTS_TOGGLE.path()));
+    }
+
+    #[test]
+    fn the_colour_key_sits_next_to_the_plain_colour_of_its_material() {
+        use WindowBackdrop::{Acrylic, Mica, Solid};
+        assert_eq!(backdrop_key(false, Mica), Rgb(0xf3, 0xf3, 0xf4));
+        assert_eq!(backdrop_key(true, Mica), Rgb(0x20, 0x20, 0x21));
+        assert_eq!(backdrop_key(false, Acrylic), Rgb(0xd3, 0xd3, 0xd4));
+        assert_eq!(backdrop_key(true, Acrylic), Rgb(0x54, 0x54, 0x55));
+        assert_eq!(backdrop_key(true, Solid), backdrop_key(true, Mica));
+        assert_eq!(backdrop_key(false, Solid), backdrop_key(false, Mica));
+        for dark in [false, true] {
+            let colours = palette(dark);
+            for backdrop in [Mica, Acrylic] {
+                let key = backdrop_key(dark, backdrop);
+                for colour in [colours.content, colours.field, colours.line, colours.foreground, colours.muted, colours.accent] {
+                    assert_ne!(key, colour);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_point_is_inside_a_rectangle_up_to_its_right_and_bottom_edges() {
+        let cards = [(10, 20, 110, 220), (10, 300, 110, 400)];
+        assert!(inside_any(&cards, (10, 20)));
+        assert!(inside_any(&cards, (109, 399)));
+        assert!(!inside_any(&cards, (110, 50)));
+        assert!(!inside_any(&cards, (50, 220)));
+        assert!(!inside_any(&cards, (9, 50)));
+        assert!(!inside_any(&cards, (50, 250)));
+        assert!(!inside_any(&[], (0, 0)));
     }
 
     #[test]
