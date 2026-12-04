@@ -17,7 +17,7 @@ use windows_sys::Win32::System::Registry::{
 };
 
 use crate::constants::{
-    APP_PATHS_KEY, APPS_USE_LIGHT_THEME_VALUE, PERSONALIZE_KEY, REGISTRY_KEY_NAME_BUFFER_CHARACTERS,
+    APP_PATHS_KEY, APPS_USE_LIGHT_THEME_VALUE, ENABLE_TRANSPARENCY_VALUE, PERSONALIZE_KEY, REGISTRY_KEY_NAME_BUFFER_CHARACTERS,
     REGISTRY_VALUE_FIRST_BUFFER_BYTES, RUN_KEY, STARTUP_APPROVED_KEY, UNINSTALL_KEY,
 };
 use crate::windows_native::wide;
@@ -189,12 +189,24 @@ pub struct NativeWindowsRegistry;
 
 impl NativeWindowsRegistry {
     /// The app mode of the user, or None when Windows keeps none or it cannot be read.
+    #[must_use]
     pub fn read_apps_use_light_theme(&self) -> Option<i64> {
-        let key = open(HKEY_CURRENT_USER, PERSONALIZE_KEY, KEY_READ).ok()?;
-        match query(&key, APPS_USE_LIGHT_THEME_VALUE).ok()? {
-            RegistryValue::Number(value) => Some(value),
-            RegistryValue::Text(_) | RegistryValue::TextList | RegistryValue::Bytes(_) | RegistryValue::Empty => None,
-        }
+        personalize_number(APPS_USE_LIGHT_THEME_VALUE)
+    }
+
+    /// The switch of transparency effects, or None when Windows keeps none or it cannot be read.
+    #[must_use]
+    pub fn read_enable_transparency(&self) -> Option<i64> {
+        personalize_number(ENABLE_TRANSPARENCY_VALUE)
+    }
+}
+
+/// A number the user's personalisation key keeps under `name`.
+fn personalize_number(name: &str) -> Option<i64> {
+    let key = open(HKEY_CURRENT_USER, PERSONALIZE_KEY, KEY_READ).ok()?;
+    match query(&key, name).ok()? {
+        RegistryValue::Number(value) => Some(value),
+        RegistryValue::Text(_) | RegistryValue::TextList | RegistryValue::Bytes(_) | RegistryValue::Empty => None,
     }
 }
 

@@ -8,6 +8,19 @@ pub const HISTORY_LIMIT_SETTING_MAX: f64 = 5000.0;
 pub const HISTORY_LIMIT_SETTING_STEP: f64 = 10.0;
 pub const CONFIDENCE_SETTING_STEP: f64 = 0.1;
 pub const PAUSE_DELAY_SETTING_STEP_SECONDS: f64 = 0.1;
+/// The first Windows that draws a system backdrop behind a whole window (`DWMWA_SYSTEMBACKDROP_TYPE`, Windows 11 22H2):
+/// the version `RtlGetVersion` reports (Windows 11 still reports 10) and its build.
+pub const WINDOWS_BACKDROP_MIN_MAJOR: u32 = 10;
+pub const WINDOWS_BACKDROP_MIN_BUILD: u32 = 22_621;
+/// The colour key of the settings window's layers over Mica, light and dark scheme: one step off the plain colour Mica
+/// shows in a window that is not in front (#F3F3F3 and #202020 on Windows 11 build 26200), so that no grey a control
+/// paints falls on it by chance.
+pub const WINDOWS_MICA_KEY_LIGHT: [u8; 3] = [0xf3, 0xf3, 0xf4];
+pub const WINDOWS_MICA_KEY_DARK: [u8; 3] = [0x20, 0x20, 0x21];
+/// The same over Acrylic: one step off the plain colour Windows 11 build 26200 shows for it where it draws no effects
+/// (#D3D3D3 light, #545454 dark).
+pub const WINDOWS_ACRYLIC_KEY_LIGHT: [u8; 3] = [0xd3, 0xd3, 0xd4];
+pub const WINDOWS_ACRYLIC_KEY_DARK: [u8; 3] = [0x54, 0x54, 0x55];
 /// The default conversion hotkey as the texts of this system name it: a Mac keyboard has no Pause, and the macOS
 /// default is Control+Option+K (`ks_config::constants::MACOS_HOTKEY_DEFAULTS`).
 pub const CONVERT_HOTKEY_NAME: &str = if cfg!(target_os = "macos") { "Control+Option+K" } else { "Pause" };
