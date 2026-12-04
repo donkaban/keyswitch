@@ -274,9 +274,13 @@ impl EngineCore {
         };
         let new_features = self.context_policy.model.as_ref().is_some_and(|model| model.feature_version == CONTEXT_ACTION_FEATURE_VERSION.to::<i64>());
         let length = pystr::len(&previous.original);
+        // The next word ends at a space, or at Enter or Tab that the backend holds back until the correction is made: the
+        // question is the same, and the held key goes on after the correction. Asked at a space alone, a waiting letter
+        // stood before a word sent with Enter: `nats b redis` and Enter sent `b` where `и` was meant, as `в` of
+        // `docker-compose d pm2`.
+        let held_action = boundary.deferred && is_action_boundary_key(&boundary.key_name);
         if !new_features
-            || boundary.character != " "
-            || boundary.deferred
+            || !(held_action || (boundary.character == " " && !boundary.deferred))
             || !(0 < length && length <= KEPT_CONTEXT_WORD_MAX_CHARACTERS)
             || decision.original.is_empty()
             || decision.original.chars().any(char_isspace)
@@ -289,7 +293,9 @@ impl EngineCore {
             return Ok(None);
         }
         let original = format!("{}{}{}", previous.original, previous_boundary.character, decision.original);
-        if !self.context_policy.stream.text.ends_with(&format!("{original}{}", boundary.character)) {
+        // A held key has not reached the editor: the text ends with the word.
+        let closing = if held_action { "" } else { boundary.character.as_str() };
+        if !self.context_policy.stream.text.ends_with(&format!("{original}{closing}")) {
             return Ok(None);
         }
         let group = previous.target_group;
@@ -438,8 +444,10 @@ impl EngineCore {
             mode: "context_word",
             context_field: self.context_field_id(),
             kept_tail: if alike { 0 } else { strokes.len() },
+            // Enter or Tab held back is no character of the text: it is neither erased nor typed again, and goes on once
+            // the correction is made.
             ..CorrectionPlan::new(
-                keys, Some(boundary.clone()), previous.source_group, group,
+                keys, (!boundary.deferred).then(|| boundary.clone()), previous.source_group, group,
                 format!("{}{}{following}", previous.original, previous_boundary.character),
                 format!("{alternative}{}{following}", previous_boundary.character),
                 confidence, application,

@@ -174,6 +174,11 @@ pub const FEEL_TYPED_BANDS: i64 = 6;
 // technical text. `nats b redis` is `nats и redis` typed in the wrong layout, `plan b then` stays.
 pub const LETTER_FEATURE_PREFIX: &str = "letter|";
 
+// The hyphens that join the words of a name (`node-exporter`): the hyphen-minus and the Unicode hyphen and non-breaking
+// hyphen. No term table counts such a name, so the single-letter head reads the word before its letter by the part after
+// the last of them (context_action_features.counted_neighbour).
+pub const NEIGHBOUR_HYPHENS: [char; 3] = ['-', '‐', '‑'];
+
 // A Cyrillic abbreviation in capitals that Russian technical text uses and the lexicon does not hold, whose Latin
 // reading is letters too, after text with more Cyrillic letters than Latin ones has evidence of its own under this
 // prefix: the abbreviation head (context_action_features.abbreviation_question), fitted onto a frozen model, answers
