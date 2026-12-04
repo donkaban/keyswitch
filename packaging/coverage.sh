@@ -58,9 +58,12 @@ jobs="${KS_COVERAGE_JOBS:-4}"
 # a runner of the Xeon three times as long as another, run the engine in threads of one program: the test program's own,
 # or those of the trainer a test starts with `--jobs 2`. Two programs share no counters. The integration tests therefore
 # run apart: one program for each core the run may use, held to that core (a trainer it starts stays there too) and
-# running its tests one after another; the tests of all the programs a step names are dealt out to the cores in turn.
+# running its tests one after another; the tests of all the programs a step names are dealt out to the cores together.
 # Held, because the threads of a trainer a test starts would otherwise spread over the cores again: on a Xeon 6975P-C
 # the tests of the part trainer-rest took 1744 s as before, 1245 s apart but free to move and 913 s apart and held.
+# The tests are dealt out by the time each took the last time: the longest first, each to the core with the least time
+# dealt so far. Dealt in turn by name, the three longest tests of `cycle` met on two cores, and the other two stood idle
+# for the last quarter of an hour of the part.
 cores=()
 IFS=, read -ra ranges < <(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)
 for range in "${ranges[@]}"; do
@@ -73,60 +76,112 @@ if ((${#cores[@]} == 0)); then
     exit 1
 fi
 
+# The time each integration test took the last time it ran here, a line `<crate folder>\t<program>\t<test>\t<ms>` for each.
+# `apart` deals the tests out by it and writes the times of its own run back. CI keeps it for each part in its cache.
+times="${KS_COVERAGE_TIMES:-$project_dir/target/coverage-test-times.tsv}"
+
 # `apart <cargo test options>`: the test programs the options select, built, and their tests run apart. Each core runs its
-# share of a program as one run of it, so a value the tests of a program share is made once on each core.
+# share of a program as one run of it, so a value the tests of a program share is made once on each core. A test with no
+# time yet counts as long as the average test that has one; with no times at all, each core gets as many tests.
 apart() {
-    local built="$scratch/built.json" listed="$scratch/listed" programs=() line folder target program names=() name
-    local dealt=0 index plans=() runs=() failed=0
+    local built="$scratch/built.json" listed="$scratch/listed" tests="$scratch/tests" known="$scratch/known"
+    local dealt="$scratch/dealt" ran="$scratch/ran" programs=() folder target program name index slot runs=() failed=0
+    local -A shares=()
     cargo test --profile coverage --no-run --message-format json-render-diagnostics -j "$jobs" "$@" > "$built" || return 1
     mapfile -t programs < <(jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable != null)
         | "\(.manifest_path | rtrimstr("Cargo.toml"))\t\(.target.name)\t\(.executable)"' "$built")
-    for index in "${!cores[@]}"; do
-        plans[index]="$scratch/core-$index.plan"
-        : > "${plans[index]}"
-    done
-    for line in "${programs[@]}"; do
-        IFS=$'\t' read -r folder target program <<< "$line"
+    : > "$tests"
+    for index in "${!programs[@]}"; do
+        IFS=$'\t' read -r folder target program <<< "${programs[index]}"
         if ! (cd "$folder" && "$program" --list --format terse) > "$listed"; then
             printf 'FAILED: the tests of %s could not be listed\n' "$target"
             failed=1
             continue
         fi
-        mapfile -t names < <(sed -n 's/: test$//p' "$listed")
-        local shares=()
-        for name in "${names[@]}"; do
-            index=$((dealt % ${#cores[@]}))
-            shares[index]+=$'\t'"$name"
-            dealt=$((dealt + 1))
-        done
-        for index in "${!shares[@]}"; do
-            printf '%s\t%s\t%s%s\n' "$folder" "$target" "$program" "${shares[index]}" >> "${plans[index]}"
-        done
+        awk -v program="${folder#"$project_dir"/}"$'\t'"$target" -v index_="$index" \
+            'sub(/: test$/, "") { print program "\t" $0 "\t" index_ }' "$listed" >> "$tests"
     done
-    for index in "${!cores[@]}"; do
-        run_plan "${cores[index]}" "${plans[index]}" &
+    if [[ -f "$times" ]]; then
+        cp -- "$times" "$known"
+    else
+        : > "$known"
+    fi
+    # Each test with the time it is expected to take, the longest first, each to the core with the least time so far.
+    awk -F'\t' -v OFS='\t' '
+        FILENAME == ARGV[1] { if ($4 ~ /^[0-9]+$/) { took[$1 FS $2 FS $3] = $4; sum += $4; count++ } next }
+        {
+            key = $1 FS $2 FS $3
+            expected = (key in took) ? took[key] : (count ? int(sum / count) : 1)
+            print expected, $4, $3 }' \
+        "$known" "$tests" \
+        | sort -t $'\t' -k1,1nr -k2,2n -k3,3 \
+        | awk -F'\t' -v OFS='\t' -v cores="${#cores[@]}" '{
+            least = 0
+            for (slot = 1; slot < cores; slot++) if (load[slot] < load[least]) least = slot
+            load[least] += $1
+            print least, $2, $3 }' > "$dealt"
+    while IFS=$'\t' read -r slot index name; do
+        shares[$slot,$index]+=$'\t'"$name"
+    done < "$dealt"
+    for slot in "${!cores[@]}"; do
+        : > "$scratch/core-$slot.plan"
+        : > "$scratch/core-$slot.times"
+        for index in "${!programs[@]}"; do
+            if [[ -n "${shares[$slot,$index]:-}" ]]; then
+                printf '%s%s\n' "${programs[index]}" "${shares[$slot,$index]}" >> "$scratch/core-$slot.plan"
+            fi
+        done
+        run_plan "${cores[slot]}" "$scratch/core-$slot.plan" "$scratch/core-$slot.times" &
         runs+=("$!")
     done
     for index in "${!runs[@]}"; do
         wait "${runs[index]}" || failed=1
     done
+    # The times of this run replace those of the programs it ran; the times of the other programs stay.
+    cat -- "$scratch"/core-*.times > "$ran"
+    mkdir -p -- "$(dirname -- "$times")"
+    awk -F'\t' 'FILENAME == ARGV[1] { ran[$1 FS $2] = 1; next } FILENAME == ARGV[2] { print; next } !(($1 FS $2) in ran)' \
+        "$tests" "$ran" "$known" | sort -t $'\t' -k1,1 -k2,2 -k3,3 > "$times.new"
+    mv -- "$times.new" "$times"
     return "$failed"
 }
 
-# One core's share, held to that core: each line of the plan is a test program and the tests of it this core runs.
+# One core's share, held to that core: each line of the plan is a test program and the tests of it this core runs. The
+# time each test took is written to the file the third argument names.
 run_plan() {
-    local core="$1" plan="$2" fields folder target program failed=0
+    local core="$1" plan="$2" took="$3" fields folder target program failed=0 start="${EPOCHREALTIME//[!0-9]/}"
     while IFS=$'\t' read -r -a fields; do
         folder="${fields[0]}"
         target="${fields[1]}"
         program="${fields[2]}"
         printf 'core %s: %s, %d tests\n' "$core" "$target" "$((${#fields[@]} - 3))"
-        if ! (cd "$folder" && taskset -c "$core" "$program" --exact --test-threads=1 "${fields[@]:3}") 2>&1 | sed -u "/^$/d; s/^/core $core: /"; then
+        if ! (cd "$folder" && taskset -c "$core" "$program" --exact --test-threads=1 "${fields[@]:3}") 2>&1 \
+            | timed "$core" "${folder#"$project_dir"/}"$'\t'"$target" "$took"; then
             printf 'core %s: FAILED: %s\n' "$core" "$target"
             failed=1
         fi
     done < "$plan"
+    printf 'core %s: its tests took %d s\n' "$core" "$(((${EPOCHREALTIME//[!0-9]/} - start) / 1000000))"
     return "$failed"
+}
+
+# The lines of one run of a test program, each marked with its core, and the time each test took written to the file the
+# third argument names: from the end of the test before it, or for the first test from the start of the run. The digits
+# of EPOCHREALTIME are microseconds; the mark between seconds and the rest is the decimal point of the locale.
+timed() {
+    local core="$1" program="$2" took="$3" line now since="${EPOCHREALTIME//[!0-9]/}"
+    local finished='^test ([^ ]+) \.\.\. (ok|FAILED)$'
+    while IFS= read -r line; do
+        if [[ -z "$line" ]]; then
+            continue
+        fi
+        printf 'core %s: %s\n' "$core" "$line"
+        if [[ "$line" =~ $finished ]]; then
+            now="${EPOCHREALTIME//[!0-9]/}"
+            printf '%s\t%s\t%d\n' "$program" "${BASH_REMATCH[1]}" "$(((now - since) / 1000))" >> "$took"
+            since="$now"
+        fi
+    done
 }
 
 # `cargo test` of ks-train: the targets the leading options select (`--lib`, `--bins`, `--doc`) as cargo runs them, and

@@ -65,10 +65,12 @@ jobs:
       - name: Toolchain with the Windows target for type checks
         run: |
           packaging/toolchain.sh clippy x86_64-pc-windows-msvc i686-pc-windows-msvc aarch64-pc-windows-msvc x86_64-apple-darwin
+      - name: What the tests read
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libhunspell-1.7-0 hunspell-en-us hunspell-ru onboard-data
       - name: Tests
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libhunspell-1.7-0 hunspell-en-us hunspell-ru onboard-data
           cargo test -p ks-text -p ks-backend -p ks-config -p ks-lang -p ks-hunspell -p ks-context -p ks-engine -p ks-replay -p ks-updates -p ks-ui -p ks-win
       - name: The engine against the recorded traces
         run: cargo test --release -p ks-replay
@@ -90,11 +92,12 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-      - name: Toolchain and what the trainer reads
-        run: |
-          packaging/toolchain.sh
-          sudo apt-get update
-          sudo apt-get install -y libhunspell-1.7-0 hunspell-en-us hunspell-ru onboard-data
+      - name: Toolchain
+        run: packaging/toolchain.sh
+      - name: What the trainer reads
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libhunspell-1.7-0 hunspell-en-us hunspell-ru onboard-data
       - name: The trainer's own tests, and every model rebuilt
         run: |
           # The whole runs on small corpora are in the measure of coverage, and on a tag in `stable` as well.
@@ -133,11 +136,12 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
-      - name: Toolchain and what the tests read
-        run: |
-          packaging/toolchain.sh
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libhunspell-1.7-0 hunspell-en-us hunspell-ru onboard-data jq
+      - name: Toolchain
+        run: packaging/toolchain.sh
+      - name: What the tests read
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libgtk-4-dev libhunspell-1.7-0 hunspell-en-us hunspell-ru onboard-data jq
       - name: Tests
         run: packaging/stable-tests.sh "${{ matrix.part }}"
 
@@ -352,11 +356,12 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-      - name: Toolchain and GTK development files
-        run: |
-          packaging/toolchain.sh clippy
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev xvfb dbus
+      - name: Toolchain
+        run: packaging/toolchain.sh clippy
+      - name: GTK development files
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libgtk-4-dev libadwaita-1-dev xvfb dbus
       - name: The strict rules over everything that builds here
         run: cargo clippy --workspace --all-targets
       - name: Tests
@@ -386,11 +391,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - name: Toolchain, GTK development files and what the tests drive
-        run: |
-          packaging/toolchain.sh
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libhunspell-1.7-0 hunspell-en-us hunspell-ru xvfb dbus x11-xkb-utils at-spi2-core libglib2.0-bin xfwm4
+      - name: Toolchain
+        run: packaging/toolchain.sh
+      - name: GTK development files and what the tests drive
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libgtk-4-dev libadwaita-1-dev libhunspell-1.7-0 hunspell-en-us hunspell-ru xvfb dbus x11-xkb-utils at-spi2-core libglib2.0-bin xfwm4
       - uses: actions/download-artifact@v7
         with:
           name: keyswitch-release-deb
@@ -506,9 +512,9 @@ jobs:
         run: packaging/toolchain.sh clippy
       - name: GTK development files
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libgtk-4-dev
       - run: cargo clippy -p logcourier --all-targets
       - run: cargo test -p logcourier
       - run: cargo build --release -p logcourier
@@ -567,12 +573,25 @@ jobs:
           packaging/install-llvm-cov.sh
       - name: System packages for the live tests
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev xvfb dbus at-spi2-core libhunspell-1.7-0 hunspell-en-us hunspell-ru x11-xkb-utils onboard-data xfwm4 jq
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libgtk-4-dev libadwaita-1-dev xvfb dbus at-spi2-core libhunspell-1.7-0 hunspell-en-us hunspell-ru x11-xkb-utils onboard-data xfwm4 jq
+      # packaging/coverage.sh deals the tests out to the cores by the time each took in the last run of the part.
+      - name: The time each test of this part took the last time
+        if: runner.os == 'Linux'
+        uses: actions/cache/restore@v6
+        with:
+          path: target/coverage-test-times.tsv
+          key: coverage-test-times-${{ matrix.part }}-
       - name: Linux measure
         if: runner.os == 'Linux'
         run: packaging/coverage.sh "coverage-linux-${{ matrix.part }}.json" "${{ matrix.part }}"
+      - name: The times of this run, for the next
+        if: ${{ !cancelled() && runner.os == 'Linux' && hashFiles('target/coverage-test-times.tsv') != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: target/coverage-test-times.tsv
+          key: coverage-test-times-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Measure
         if: runner.os != 'Linux'
         shell: bash
