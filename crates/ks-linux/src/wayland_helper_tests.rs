@@ -1460,6 +1460,30 @@ fn hybrid_device_forwards_keys_and_preserves_pointer_motion_clicks_and_wheels() 
 }
 
 #[test]
+fn a_button_held_on_two_hybrid_devices_goes_up_when_both_let_it_go() {
+    let rig = Rig::new(vec![mx_keys_info("/dev/input/event7"), mx_keys_info("/dev/input/event8")]);
+    let mut helper = rig.helper();
+    helper.start_up().unwrap();
+    let first = rig.os.fd_of("/dev/input/event7");
+    let second = rig.os.fd_of("/dev/input/event8");
+    for fd in [first, second] {
+        rig.os.press(fd, EVDEV_BTN_MOUSE, KEY_VALUE_PRESS);
+        helper.read_keyboard(fd).unwrap();
+    }
+    rig.os.st().pointer_writes.clear();
+
+    rig.os.press(first, EVDEV_BTN_MOUSE, KEY_VALUE_RELEASE);
+    helper.read_keyboard(first).unwrap();
+    assert!(rig.os.st().pointer_writes.is_empty());
+    assert!(helper.passed_buttons.contains(&EVDEV_BTN_MOUSE));
+
+    rig.os.press(second, EVDEV_BTN_MOUSE, KEY_VALUE_RELEASE);
+    helper.read_keyboard(second).unwrap();
+    assert_eq!(rig.os.st().pointer_writes, vec![(EV_KEY, EVDEV_BTN_MOUSE, KEY_VALUE_RELEASE), (EV_SYN, SYN_REPORT, 0)]);
+    assert!(helper.passed_buttons.is_empty());
+}
+
+#[test]
 fn hybrid_device_falls_back_to_passive_pointer_when_virtual_pointer_fails() {
     let rig = Rig::new(vec![mx_keys_info("/dev/input/event7")]);
     rig.os.st().fail_create_pointer = true;

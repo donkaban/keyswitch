@@ -692,8 +692,11 @@ impl<'a> WaylandInputHelper<'a> {
                         self.send(HELPER_MSG_POINTER, &event.timestamp_ms().to_be_bytes())?;
                     } else if event.value == KEY_VALUE_RELEASE {
                         self.device_buttons_down.entry(fd).or_default().remove(&event.code);
-                        self.passed_buttons.remove(&event.code);
-                        pointer_events.push((EV_KEY, event.code, KEY_VALUE_RELEASE));
+                        // Two such devices share the one virtual pointer: its button goes up when neither holds it.
+                        if !self.device_buttons_down.values().any(|held| held.contains(&event.code)) {
+                            self.passed_buttons.remove(&event.code);
+                            pointer_events.push((EV_KEY, event.code, KEY_VALUE_RELEASE));
+                        }
                     }
                     continue;
                 }
