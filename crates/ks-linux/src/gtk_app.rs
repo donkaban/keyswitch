@@ -6,6 +6,7 @@
 
 use ks_cast::To as _;
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -14,6 +15,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use ks_backend::ScreenAnchor;
 use ks_config::config::SettingsStore;
+use ks_config::constants::GENERAL_SOUND_FILE;
 use ks_config::history::{HistoryStore, history_limit};
 use ks_config::learning::{LearnedRule, LearningStore};
 use ks_config::logsetup;
@@ -36,6 +38,7 @@ use crate::gtk_model::{HINT_ACTION_NEVER, HINT_ACTION_OPEN, LEARNING_PROMPT_WIND
 use crate::gtk_prompt::{LearningPromptWindow, PromptAnchor, PromptCallbacks, RuleCallbacks, RuleEditorWindow};
 use crate::gtk_window::{MainWindow, ModelInfo, Services, SharedModelInfo, apply_theme};
 use crate::linux_app::{VERSION, engine_builder, resource_dir, setting_bool};
+use crate::sound::{MakeOutput, SoundPlayer, SoundRequest, SoundTiming, bell_alone};
 use crate::system::AutostartManager;
 use crate::tray::{StatusNotifierItem, TrayAction};
 
@@ -43,6 +46,20 @@ const LOGGER: &str = "keyswitch.app";
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+    /// The sound a test put in before `run`; the system's own when none.
+    static SOUND_SYSTEM: RefCell<Option<SoundSystem>> = const { RefCell::new(None) };
+}
+
+/// What plays the correction sound and what picks its file.
+pub struct SoundSystem {
+    pub output: MakeOutput,
+    /// Shows a file chooser over the window and hands the file chosen to the function given.
+    pub choose_file: fn(&adw::ApplicationWindow, fn(&Path)),
+}
+
+/// Puts in the sound the next `run` uses instead of the system's own: a test's, which plays nothing.
+pub fn use_sound_system(system: SoundSystem) {
+    SOUND_SYSTEM.with(|slot| *slot.borrow_mut() = Some(system));
 }
 
 /// The application and what it keeps; it lives on the main thread.
@@ -71,6 +88,8 @@ pub struct App {
     /// The switch of the autostart row being put back after a failed change.
     pub reverting_autostart: Cell<bool>,
     pub hints: Rc<HintDriver>,
+    sound: SoundPlayer,
+    choose_sound_file: fn(&adw::ApplicationWindow, fn(&Path)),
 }
 
 fn app() -> Option<Rc<App>> {
@@ -396,6 +415,7 @@ fn startup(application: &adw::Application, hidden: bool, no_engine: bool) {
         resource_dir: resource_dir(),
         version: VERSION,
     });
+    let sound = SOUND_SYSTEM.with(|slot| slot.borrow_mut().take()).unwrap_or_else(crate::platform::native_sound_system);
     let this = Rc::new(App {
         application: application.clone(),
         services,
@@ -418,6 +438,8 @@ fn startup(application: &adw::Application, hidden: bool, no_engine: bool) {
         last_update_notification: RefCell::new(String::new()),
         reverting_autostart: Cell::new(false),
         hints,
+        sound: SoundPlayer::new(sound.output, ks_config::history::data_dir(), SoundTiming::default(), Box::new(|message| post(move || toast(&message)))),
+        choose_sound_file: sound.choose_file,
     });
     APP.with(|slot| *slot.borrow_mut() = Some(this.clone()));
 
@@ -505,6 +527,7 @@ fn shutdown() {
             editor.destroy();
         }
         app.drop_window();
+        app.sound.close();
         app.hold.borrow_mut().take();
     });
     APP.with(|slot| slot.borrow_mut().take());
@@ -514,6 +537,33 @@ fn shutdown() {
 pub fn beep_on(display: Option<gdk::Display>) {
     if let Some(display) = display {
         display.beep();
+    }
+}
+
+/// The correction sound as it is set now, from the button of the settings window: a file that does not play is reported.
+pub fn preview_sound() {
+    with_app(|app| app.play_sound(true));
+}
+
+/// Stores the file of the correction sound; an empty one is the desktop's sound.
+pub fn set_sound_file(path: &str) {
+    with_app(|app| {
+        let _ = app.settings().write(GENERAL_SOUND_FILE, path.to_owned(), true);
+    });
+}
+
+/// Shows the file chooser of the correction sound over `parent`.
+pub fn choose_sound_file(parent: &adw::ApplicationWindow) {
+    with_app(|app| (app.choose_sound_file)(parent, sound_file_chosen));
+}
+
+/// The file chosen for the correction sound. The settings keep text, so a path that is not UTF-8 is not stored, and the
+/// window says so.
+pub fn sound_file_chosen(path: &Path) {
+    if let Some(text) = path.to_str() {
+        set_sound_file(text);
+    } else {
+        toast("Путь к файлу не в UTF-8, его не сохранить. Переименуйте файл или папку и выберите его снова.");
     }
 }
 
@@ -790,6 +840,20 @@ impl App {
         self.application.send_notification(None, &notification);
     }
 
+    /// The correction sound. With no file chosen, on X11 the display's bell rings as it always did: the desktop decides
+    /// what it is (a sound of its settings, or a flash). Everything else goes to the sound thread.
+    pub fn play_sound(&self, preview: bool) {
+        let file = json_text(self.settings().get(GENERAL_SOUND_FILE.path()), "");
+        let display = gdk::Display::default();
+        let display_bell = display.as_ref().is_some_and(ObjectExt::is::<gdk_x11::X11Display>);
+        if bell_alone(&file, display_bell) {
+            beep_on(display);
+            return;
+        }
+        let theme = gtk::Settings::default().and_then(|settings| settings.gtk_sound_theme_name()).map_or_default(String::from);
+        self.sound.play(SoundRequest { file, display_bell, theme, preview });
+    }
+
     pub fn announce_correction(&self, case_fix: bool, original: &str, replacement: &str) {
         if self.flag("general.notifications", true) {
             let notification = gio::Notification::new(if case_fix { "Регистр исправлен" } else { "Раскладка исправлена" });
@@ -798,7 +862,7 @@ impl App {
             self.application.send_notification(None, &notification);
         }
         if self.flag("general.sound", false) {
-            beep_on(gdk::Display::default());
+            self.play_sound(false);
         }
         if let Some(window) = self.window.borrow().as_ref()
             && window.window.is_visible()

@@ -2,12 +2,12 @@
 # packaging/stable-tests.sh, which runs them on the stable compiler: both go through the same groups.
 #
 # The integration tests of ks-train take most of a whole run of the tests. The longest are dealt out by name, into groups
-# that take a four-core runner about thirteen minutes each under the measure of coverage (the time of each file is in the
-# log of any job that runs it, in its `finished in` line); every other test of ks-train is in `rest_tests`, so a new test
-# file is run without being listed here.
+# of about the same time under the measure of coverage: some 2000 seconds of tests each, nine minutes on a four-core
+# runner (a run of packaging/coverage.sh writes the time of each test to target/coverage-test-times.tsv); every other
+# test of ks-train is in `rest_tests`, so a new test file is run without being listed here.
 long_1=(models_kept curricula)
-long_2=(typing)
-long_3=(corpora cycle)
+long_2=(typing corpora)
+long_3=(cycle)
 long_4=(fit_whole fit_small)
 
 # The groups name the targets of ks-train one by one, so this stops on a target they would not run as a plain

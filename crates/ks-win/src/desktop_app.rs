@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use ks_config::config::SettingsStore;
+use ks_config::constants::GENERAL_SOUND_FILE;
 use ks_config::history::{HistoryStore, data_dir, history_limit};
 use ks_config::indicator::normalize_indicator_style;
 use ks_config::logsetup::{self, LocalTime};
@@ -35,12 +36,11 @@ use windows_sys::Win32::Foundation::{GENERIC_WRITE, HWND, INVALID_HANDLE_VALUE, 
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_WRITE, OPEN_EXISTING, WriteFile};
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::SystemInformation::{GetLocalTime, OSVERSIONINFOW};
-use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::System::Threading::ExitProcess;
 use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows_sys::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer, MB_OK, MSG, MSGFLT_ALLOW,
+    ChangeWindowMessageFilterEx, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer, MSG, MSGFLT_ALLOW,
     PostMessageW, PostQuitMessage, RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SetForegroundWindow, SetTimer, ShowWindow,
     TranslateMessage, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE,
     WM_TIMER,
@@ -428,8 +428,10 @@ impl App {
             self.balloon_hint.set(None);
         }
         if setting_bool(&self.settings, "general.sound", false) {
-            // SAFETY: plays the system alert sound.
-            unsafe { MessageBeep(MB_OK) };
+            let sound_file = self.settings.get(GENERAL_SOUND_FILE.path()).and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
+            // The sound's own thread plays it, so this never waits on the file. A file that does not play gives the system's
+            // sound; the settings window's «Проверить звук» says why.
+            crate::win32_controls::play_correction_sound(&sound_file, None);
         }
     }
 

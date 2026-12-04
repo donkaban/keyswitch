@@ -277,6 +277,15 @@ pub const BOX_TITLE_NONE: u64 = 0;
 pub const WINDOW_ORDER_BELOW: isize = -1;
 /// `NSAlertFirstButtonReturn`: `runModal` of an alert answers this for its first button.
 pub const ALERT_FIRST_BUTTON_RETURN: isize = 1000;
+/// `NSModalResponseOK`: what `runModal` of an open panel returns when the user pressed «Открыть» (`NSWindow.h`,
+/// `NSModalResponseOK = 1`).
+pub const MODAL_RESPONSE_OK: isize = 1;
+/// The two buttons to the right of the sound file's field, «Выбрать…» and «Проверить», in points.
+pub const SOUND_BUTTON_WIDTH_POINTS: f64 = 110.0;
+pub const SOUND_BUTTON_GAP_POINTS: f64 = 10.0;
+/// What the settings window adds when the chosen file did not play: kinds of file `NSSound` reads (its
+/// `soundUnfilteredTypes` on macOS 13 name WAV, AIFF, MP3 and MPEG-4 audio, among others).
+pub const SOUND_FILE_FORMATS: &str = "Подойдут файлы WAV, AIFF, MP3 и M4A.";
 
 // ------------------------------------------------------------------------------------------- updates (`macos_update`)
 

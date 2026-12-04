@@ -18,7 +18,7 @@ use ks_config::app_quirks::MENTION_HEADS;
 use ks_config::config::SettingsStore;
 use ks_config::constants::{
     DEFAULT_CONFIDENCE_THRESHOLD, DEFAULT_FIELD_CATCH_UP, DEFAULT_LAYOUT_SWITCH_KEY, DEFAULT_MINIMUM_WORD_LENGTH, DEFAULT_PAUSE_DELAY_SECONDS,
-    DETECTION_BOTH_SHIFTS_TOGGLE, DETECTION_CONVERT_LAST_KEY, DETECTION_DOUBLE_TAP_CONVERTS, DETECTION_REMEMBER_RETYPED,
+    DETECTION_BOTH_SHIFTS_TOGGLE, DETECTION_CONVERT_LAST_KEY, DETECTION_DOUBLE_TAP_CONVERTS, DETECTION_REMEMBER_RETYPED, GENERAL_SOUND_FILE,
 };
 use ks_config::history::HistoryStore;
 use ks_config::learning::LearnedRule;
@@ -29,7 +29,7 @@ use ks_ui::hints::{HintView, Place};
 use ks_ui::windows_ui_model::{
     BOTH_SHIFTS_TOGGLE_TITLE, DOUBLE_TAP_CONVERTS_TITLE, EARLY_SWITCH_TITLE, HINTS_SETTING_DESCRIPTION, HINTS_SETTING_TITLE,
     REMEMBER_RETYPED_DESCRIPTION, REMEMBER_RETYPED_TITLE, snippet_template_hint, both_shifts_toggle_subtitle, double_tap_converts_description,
-    hotkey_problem_text, settings_window_title, snippet_count_text, snippet_preview, snippet_settings,
+    hotkey_problem_text, settings_window_title, snippet_count_text, snippet_preview, snippet_settings, sound_file_label,
 };
 use ks_context::typo_correction::{
     CORRECT_TYPOS_ENGLISH_DESCRIPTION, CORRECT_TYPOS_ENGLISH_TITLE, CORRECT_TYPOS_TITLE, correct_typos_description,
@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 use crate::gtk_app;
 use crate::gtk_hint::{HintClicked, hint_content};
 use crate::keysym_names::key_name_exists;
-use crate::gtk_model::{with_live, HOTKEY_EMPTY_MESSAGE, HOTKEY_PROBLEM_CSS_CLASS, GTK_STANDARD_SPACING_PIXELS, PAGE_CONTENT_SPACING_PIXELS, GTK_WINDOW_DEFAULT_WIDTH_PIXELS, GTK_WINDOW_DEFAULT_HEIGHT_PIXELS, GTK_WINDOW_MIN_WIDTH_PIXELS, GTK_WINDOW_MIN_HEIGHT_PIXELS, GTK_SIDEBAR_WIDTH_PIXELS, BRAND_MARGIN_OUTER_PIXELS, BRAND_MARGIN_BOTTOM_PIXELS, BRAND_MARGIN_END_PIXELS, BRAND_ICON_SIZE_PIXELS, GTK_COMPACT_SPACING_PIXELS, NAVIGATION, SIDEBAR_PRIVACY_MARGIN_START_PIXELS, SIDEBAR_PRIVACY_MARGIN_BOTTOM_PIXELS, engine_view, SPIN_VALUE_EPSILON, index_of, CONTEXT_MODES, CONTEXT_MODE_OFF_INDEX, GTK_HISTORY_PAGE_ENTRIES, format_time, plural_entries, DASHBOARD_RECENT_HISTORY_COUNT, learning_summary, CHECKSUM_DISPLAY_LENGTH_CHARACTERS, APPLICATION_CAPTURE_DELAY_MS, APPLICATION_PICKER_DIALOG_SIDE_PIXELS, DIALOG_CONTENT_MARGIN_PIXELS, ReportContext, os_description, diagnostics_report, counted, STAT_CARD_SPACING_PIXELS, TEXT_EDITOR_PADDING_PIXELS, WORDS_EDITOR_HEIGHT_PIXELS, TEXT_SAVE_DEBOUNCE_MS, HOTKEY_ENTRY_WIDTH_CHARACTERS, HERO_TOP_ROW_SPACING_PIXELS, HERO_COPY_SPACING_PIXELS, HERO_SUBTITLE, TEST_ENTRY_WIDTH_CHARACTERS, table_text, FIELD_CATCH_UP_LABELS, FIELD_CATCH_UP_TITLE, FIELD_CATCH_UP_DESCRIPTION, SELECTION_HOTKEY_TITLES, SELECTION_HOTKEY_DESCRIPTIONS, MANUAL_APP_ENTRY_WIDTH_CHARACTERS, THEMES, INDICATOR_STYLES, UPDATE_BUTTONS_SPACING_PIXELS, group_text};
+use crate::gtk_model::{with_live, HOTKEY_EMPTY_MESSAGE, HOTKEY_PROBLEM_CSS_CLASS, GTK_STANDARD_SPACING_PIXELS, PAGE_CONTENT_SPACING_PIXELS, GTK_WINDOW_DEFAULT_WIDTH_PIXELS, GTK_WINDOW_DEFAULT_HEIGHT_PIXELS, GTK_WINDOW_MIN_WIDTH_PIXELS, GTK_WINDOW_MIN_HEIGHT_PIXELS, GTK_SIDEBAR_WIDTH_PIXELS, BRAND_MARGIN_OUTER_PIXELS, BRAND_MARGIN_BOTTOM_PIXELS, BRAND_MARGIN_END_PIXELS, BRAND_ICON_SIZE_PIXELS, GTK_COMPACT_SPACING_PIXELS, NAVIGATION, SIDEBAR_PRIVACY_MARGIN_START_PIXELS, SIDEBAR_PRIVACY_MARGIN_BOTTOM_PIXELS, engine_view, SPIN_VALUE_EPSILON, index_of, CONTEXT_MODES, CONTEXT_MODE_OFF_INDEX, GTK_HISTORY_PAGE_ENTRIES, format_time, plural_entries, DASHBOARD_RECENT_HISTORY_COUNT, learning_summary, CHECKSUM_DISPLAY_LENGTH_CHARACTERS, APPLICATION_CAPTURE_DELAY_MS, APPLICATION_PICKER_DIALOG_SIDE_PIXELS, DIALOG_CONTENT_MARGIN_PIXELS, ReportContext, os_description, diagnostics_report, counted, STAT_CARD_SPACING_PIXELS, TEXT_EDITOR_PADDING_PIXELS, WORDS_EDITOR_HEIGHT_PIXELS, TEXT_SAVE_DEBOUNCE_MS, HOTKEY_ENTRY_WIDTH_CHARACTERS, HERO_TOP_ROW_SPACING_PIXELS, HERO_COPY_SPACING_PIXELS, HERO_SUBTITLE, TEST_ENTRY_WIDTH_CHARACTERS, table_text, FIELD_CATCH_UP_LABELS, FIELD_CATCH_UP_TITLE, FIELD_CATCH_UP_DESCRIPTION, SELECTION_HOTKEY_TITLES, SELECTION_HOTKEY_DESCRIPTIONS, MANUAL_APP_ENTRY_WIDTH_CHARACTERS, THEMES, INDICATOR_STYLES, UPDATE_BUTTONS_SPACING_PIXELS, SOUND_BUTTONS_SPACING_PIXELS, group_text};
 use crate::system::AutostartManager;
 
 const CONFIDENCE_SETTING_STEP: f64 = 0.1;
@@ -152,6 +152,7 @@ enum Control {
     Switch(adw::SwitchRow),
     Spin(adw::SpinRow),
     Combo(adw::ComboRow),
+    SoundFile { row: adw::ActionRow, clear: gtk::Button },
 }
 
 impl Control {
@@ -160,6 +161,7 @@ impl Control {
             Control::Switch(row) => row.clone().upcast(),
             Control::Spin(row) => row.clone().upcast(),
             Control::Combo(row) => row.clone().upcast(),
+            Control::SoundFile { row, .. } => row.clone().upcast(),
         }
     }
 }
@@ -686,6 +688,12 @@ impl MainWindow {
                         row.set_selected(selected);
                     }
                 }
+                Control::SoundFile { row, clear } => {
+                    let current = value.as_str().unwrap_or("");
+                    row.set_subtitle(&sound_file_label(current));
+                    // Anything stored can be cleared, even blanks typed into the settings file by hand.
+                    clear.set_sensitive(!current.is_empty());
+                }
                 Control::Switch(_) | Control::Combo(_) => {}
             }
         }
@@ -1079,6 +1087,10 @@ impl MainWindow {
             gtk_app::clear_snippets,
             true,
         );
+    }
+
+    pub fn choose_sound_file(&self) {
+        gtk_app::choose_sound_file(&self.window);
     }
 
     pub fn confirm_reset(&self) {
@@ -1802,7 +1814,29 @@ impl Builder<'_> {
 
         let feedback = group("Обратная связь");
         feedback.add(&self.switch_row("general.notifications", "Уведомлять об исправлении", "Показывать исходное и исправленное слово"));
-        feedback.add(&self.switch_row("general.sound", "Звуковой сигнал", "Короткий системный сигнал после замены"));
+        feedback.add(&self.switch_row("general.sound", "Звуковой сигнал", "Короткий звуковой сигнал после замены"));
+        let current_sound = self
+            .services
+            .settings
+            .get(GENERAL_SOUND_FILE.path())
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let sound_row = action_row("Звуковой файл", &sound_file_label(&current_sound));
+        let test_sound = button("Проверить");
+        test_sound.connect_clicked(|_| gtk_app::preview_sound());
+        let pick_sound = button("Выбрать…");
+        let clear_sound = button("Сбросить");
+        clear_sound.set_sensitive(!current_sound.is_empty());
+        clear_sound.connect_clicked(|_| gtk_app::set_sound_file(""));
+        pick_sound.connect_clicked(|_| gtk_app::with_window(MainWindow::choose_sound_file));
+        let sound_actions = gtk::Box::new(gtk::Orientation::Horizontal, SOUND_BUTTONS_SPACING_PIXELS);
+        sound_actions.set_valign(gtk::Align::Center);
+        sound_actions.append(&test_sound);
+        sound_actions.append(&pick_sound);
+        sound_actions.append(&clear_sound);
+        sound_row.add_suffix(&sound_actions);
+        self.controls.borrow_mut().insert(GENERAL_SOUND_FILE.path().to_owned(), Control::SoundFile { row: sound_row.clone(), clear: clear_sound });
+        feedback.add(&sound_row);
         feedback.add(&self.switch_row(HINTS_SETTING, HINTS_SETTING_TITLE, HINTS_SETTING_DESCRIPTION));
         feedback.add(&self.switch_row("general.keep_history", "Сохранять историю исправлений", "Только пары слов; полный ввод никогда не сохраняется"));
         page.append(&feedback);
