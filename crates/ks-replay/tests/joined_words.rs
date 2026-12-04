@@ -313,3 +313,61 @@ fn undo_after_an_early_switch_inside_a_joined_token_puts_back_every_key_as_typed
     }
     bundle.clean();
 }
+
+/// A Russian word of one letter typed in the English layout between a name of words joined by hyphens and a term the
+/// engine keeps: `fast-ws-multi-node-debug d pm2` is `… в pm2`. No term table counts a name joined by hyphens, nor its
+/// letters read together, and the single-letter head read the word before the letter as a Latin word nobody writes: `d`
+/// stood. Now the part next to the letter speaks for the name; its letters read together still do where a table counts
+/// them (`frontend` in Russian technical text, `email` in English prose too). A letter of English prose stays.
+#[test]
+fn a_letter_after_a_name_joined_by_hyphens_reads_the_part_next_to_it() {
+    let mut bundle = Bundle::load(None);
+    for (english, shown) in [
+        ("fast-ws-multi-node-debug d pm2 ", "fast-ws-multi-node-debug в pm2 "),
+        ("api-gateway-dev c nginx ", "api-gateway-dev с nginx "),
+        ("docker-compose r prod ", "docker-compose к prod "),
+        ("front-end d pm2 ", "front-end в pm2 "),
+        ("e-mail d pm2 ", "e-mail в pm2 "),
+        ("the read-only a field ", "the read-only a field "),
+    ] {
+        assert_eq!(typed(&mut bundle, 0, english, None, as_shipped), shown, "{english}");
+    }
+    bundle.clean();
+}
+
+/// A letter that waits for its next word, the next word kept as typed and sent with Enter that the backend holds back
+/// until the correction is made (Windows, macOS, Wayland): the letter is asked with that word as at a space, and Enter
+/// goes on once, after the correction. Asked at a space alone, the letter went out as typed: `nats b redis` and Enter
+/// sent `b` where `и` was meant. Letters of English text go out as typed, and a space held back (no backend holds one)
+/// asks nothing more: the letter goes out as typed before it.
+#[test]
+fn a_waiting_letter_before_a_word_sent_with_enter_is_asked_with_that_word() {
+    let mut bundle = Bundle::load(None);
+    for (english, (key, character), sent) in [
+        ("fast-ws-multi-node-debug d pm2", ("Return", ""), "fast-ws-multi-node-debug в pm2"),
+        ("nats b redis", ("Return", ""), "nats и redis"),
+        ("plan b then", ("Return", ""), "plan b then"),
+        ("the read-only a field", ("Return", ""), "the read-only a field"),
+        ("nats b redis", ("space", " "), "nats b redis"),
+    ] {
+        let mut session = bundle.session("firefox", 0, Vec::new());
+        session.core.settings.write(DETECTION_CONTEXT_READ_FIELD, true, false).expect("in memory");
+        keys(&mut session, english);
+        let held = KeyEvent {
+            pressed: true,
+            deferred: true,
+            key_name: key.to_owned(),
+            character: character.to_owned(),
+            characters: vec![character.to_owned(), character.to_owned()],
+            group: session.backend.group(),
+            ..KeyEvent::default()
+        };
+        session.backend.watch_enter(held.clone());
+        session.handle(held.clone());
+        session.idle(0.2);
+        session.handle(KeyEvent { pressed: false, deferred: false, ..held });
+        assert_eq!(session.backend.stop_watching_enter().as_deref(), Some(sent), "{english} and {key}");
+        bundle.give_back(session);
+    }
+    bundle.clean();
+}
