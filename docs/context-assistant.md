@@ -875,7 +875,7 @@ Xvfb: службы доступности наследуют DISPLAY проце�
 [Результаты и ограничения boundary-v1](../model/boundary_v1/README.md).
 Теперь установлена отдельная `boundary-v2-db59e2332c9c` (признаки версии 3: прочтение-опечатка
 словарного слова) с порогом 0.9:
-[артефакт](../src/keyswitch/resources/models/boundary-v2.json),
+[артефакт](../resources/models/boundary-v2.json),
 [сохранённый отчёт](../model/boundary_v2/report.json) и
 [границы её проверки](../model/boundary_v2/README.md).
 

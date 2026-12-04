@@ -1,0 +1,497 @@
+# KeySwitch user guide
+
+[Русский](user-guide.md) · [**English**](user-guide.en.md)
+
+This guide describes in detail what KeySwitch does, how to set it up and where it keeps its data. Installation and a
+short overview are in the [README](../README.en.md).
+
+## Features
+
+- global input observation through `WH_KEYBOARD_LL` on Windows, XRecord in
+  regular Linux X11 applications, and a kernel-level keyboard grab in a Wayland
+  session (see [Wayland](#wayland));
+- automatic English and Russian word detection after a typing pause (0.7
+  seconds by default, configurable), as well as after Space or
+  unambiguous punctuation; idle correction can be disabled independently in
+  settings. Keys that can be letters in the other layout remain buffered until
+  continuation, Space or idle. A separate learned boundary model distinguishes
+  word endings from literal punctuation and abstains when uncertain.
+  [Boundary model evidence](../model/boundary_v2/README.md);
+- early layout switching before the end of a word (`ghbd` → `прив`): a
+  separately trained, context-aware prefix model decides in `assist`, within
+  its evaluated 4–12-character range, and waits when uncertain. Minimum length
+  is configurable (4 by default); early switching is on by default and can be
+  turned off in the settings. `off`,
+  `shadow`, or disabling context uses the legacy lexical prefix algorithm.
+  [Training evidence and limitations](../model/prefix_v1/README.md);
+- precision-first hybrid detection using hard guards, frequency lexicons,
+  Hunspell morphology, character n-grams, recent context and a lightweight
+  first-party linear model;
+- conservative guards for URLs, paths, code, abbreviations, ambiguous words
+  and common technical terms;
+- switching rules: a double press of `Pause/Break` offers a rule for the last
+  word, `Enter` opens the rule window already filled in from the situation (the
+  word matches the letters, starts with them or contains them; case-sensitive or
+  not; convert or keep), and the rule exists only once OK is pressed. A word the
+  program converted by itself, erased and typed again as it was, becomes a "keep
+  the word" rule by itself, with a notice at the caret and its undo button. The
+  rules are listed on the Maintenance page;
+- system layout switching and correction of the already typed word through
+  Win32 `SendInput` or XTEST;
+- respect for manual layout selection: the first completed word after the user
+  switches languages is left unchanged; this behavior can be disabled;
+- case preservation: `Ghbdtn` becomes `Привет`;
+- Shift held one letter too long is fixed: `ПРивет` becomes `Привет`, `ТАк!`
+  becomes `Так!`, `КТо-то` becomes `Кто-то`, and a word typed in the other
+  layout is converted with its case fixed (`VFibyf` becomes `Машина`). The
+  lexicon of the layout decides: a word of three letters is fixed only when it
+  is one of the commonest of its language, and abbreviations, units and names
+  (`PCs`, `МВт`, `VMware`) stay as typed. The undo hotkey takes the fix back;
+  the setting «Исправлять ДВе заглавные» turns it off;
+- manual conversion with `Pause` of the unfinished word, of symbols typed
+  after a word boundary (for example `"` meant as `@`), or of the last word;
+  once anything else was typed after it, `Pause` only switches the layout. When
+  KeySwitch itself converted the word at a pause in typing less than 1.5 seconds
+  before the press and nothing was typed since, the first `Pause` changes
+  nothing: it asked for that very conversion. A second press converts the word
+  back. A Mac keyboard has no `Pause`, so on macOS the manual conversion and the
+  double press that offers a rule default to `Control+Option+K`;
+- layout switching with a lone tap of a modifier, as in Punto Switcher and
+  Caramba: either `Shift`, the left or right `Shift` or `Ctrl`, pressed and
+  released with no other key, switches the layout, a double tap of that key
+  converts the last word or the selected text, and both `Shift` keys together
+  turn automatic switching off and on. A new installation works both `Shift`
+  keys this way; an update leaves the settings as they were (see
+  [Which keys switch the layout](#which-keys-switch-the-layout));
+- manual conversion with a lone tap of a modifier: another of these keys can do
+  what `Pause` does (see the same section);
+- undo of the last correction for 10 seconds with `Ctrl+Alt+Z`, also once the
+  next words are typed after it: the text after the corrected word stays;
+- abbreviations (a text expander): a short word such as `;sig`, followed by a
+  space, a sign, `Enter` or `Tab`, is replaced with its text, which may have
+  several lines. The list is in the settings, section «Сокращения (расширитель
+  текста)» on the «Обслуживание» page on Windows and macOS and on
+  «Автокоррекция» on Linux. An abbreviation is found as written, capitals
+  included, and also typed in the other layout (`;sig` as `жышп`); one that
+  starts with a letter or a digit is never found at the end of a longer word
+  (`addr` in `paddr`). The text may hold `{date}` (today as DD.MM.YYYY),
+  `{date:YYYY-MM-DD}` (a date of one's own form from `YYYY`, `YY`, `MM`, `DD`,
+  `HH`, `mm`, `ss`), `{time}`, `{datetime}` and `{clipboard}` (the text on the
+  clipboard), also under the Russian names `{дата}`, `{время}`, `{датавремя}`,
+  `{буфер}`; `{{` and `}}` are the braces themselves. A line the keyboard types
+  is typed; a text of several lines, one with the clipboard's text and one with
+  signs no key types is pasted, and the clipboard then gets back what it held,
+  unless something was copied meanwhile. In a password field, an excluded
+  program and KeySwitch's own window (its test field excepted) an abbreviation
+  stays as typed. A terminal gets no text of several lines, which would run as
+  commands: there, and where the clipboard cannot be read, the abbreviation
+  stays as typed too, and the status line says «Сокращение не раскрыто» and
+  why. The undo hotkey (`Ctrl+Alt+Z`) leaves an expansion alone. On X11 `Enter`
+  and `Tab` reach the window before KeySwitch sees them, so an abbreviation
+  there is replaced at a space or a sign only; in a Wayland session the
+  clipboard is out of KeySwitch's reach, and texts that have to be pasted are
+  not put in;
+- global pause with `Ctrl+Alt+P`;
+- application exclusions selected from the active window, the installed
+  application catalog, a Windows `.exe` picker or entered manually, plus word
+  exclusions;
+- local history containing only completed corrections;
+- notifications, sound, light/dark themes and startup after OS login;
+- a live `EN/RU` or country-flag layout indicator; either a left or right click
+  opens a menu that selects the language opposite to the current one, alongside
+  settings, pause, sound, notifications, history, exclusions, about and quit;
+- a native full settings window with overview, test field, automatic
+  correction, hotkeys, exclusions, history and backend diagnostics;
+- scrollable settings pages; Windows marks changed settings with a color and
+  offers individual reset buttons. Both platforms offer a full settings reset
+  that preserves correction history and switching rules;
+- single-instance protection: launching KeySwitch again activates the existing
+  application window;
+- automatic stable GitHub Release checks after startup and every six hours;
+  Windows downloads the verified Setup EXE, installs it silently and restarts
+  KeySwitch, while Ubuntu reports the release and opens its page for manual
+  DEB installation.
+
+KeySwitch does not record the complete keystroke stream. The current word and
+up to 512 recent context characters are held in RAM. When history is enabled,
+it stores correction pairs such as `ghbdtn → привет` with their timestamp,
+application and score. Linear inference is fully local and model weights are
+not updated from ordinary typing.
+
+Technical logging also writes evaluated words and decision reasons, including
+unchanged words. It may contain private text; enable it temporarily for diagnosis.
+
+## Contextual assistant
+
+The contextual assistant is a separate local four-action classifier, not an
+LLM: keep, convert, wait or suggest. It uses recent text and application
+identity; for example, it can wait for the next word in `e 'njuj` → `у этого`.
+`assist` is enabled by default; `shadow` leaves automatic decisions to the
+baseline detector. Optional reading of existing field text through OS
+accessibility is off by default. Quality is not established for real chats.
+The expanded [context-v2 corpus](../model/context_v2/README.md) exposed limitations
+of both its baseline and candidate; the candidate failed its quality conditions
+and **is not deployed**. Since 0.37.0 the application ships a
+[context-v3](../model/context_v3/README.md) pair: a model for finished words and a prefix model;
+the [release receipt](../model/context_v3/release-receipt.json) records the pair installed now.
+See [settings, training, privacy and limits](context-assistant.md).
+
+## Enter and Tab
+
+On Windows, Enter/Tab is intercepted before delivery: the word is corrected
+first, then the action is sent exactly once. For example, `ghbdtn` + Enter
+submits `привет` when settings and safety guards permit correction.
+They are intercepted only when a key was pressed since the last Enter/Tab: an
+Enter after an Enter and a Tab after a Tab reach the application at once and
+repeat while held. In an excluded program Enter/Tab are not intercepted.
+While a rule offer is shown, Enter only opens the rule window and does not reach
+the application.
+Shift/Ctrl/Alt shortcuts are not intercepted. If the word cannot be corrected and
+the text is untouched (the field gave no answer or did not show the word), the
+key goes on with the text as it stands. A correction failure or a focus
+change cancels submission and is reported in diagnostics. A Wayland session
+works the same way. On X11 these actions have already reached the application,
+so use Space, idle correction or Pause before submitting or changing fields.
+See the [EN/RU input maturity matrix](input-maturity.md) for regression
+scenarios and platform limitations.
+
+## Which keys switch the layout
+
+The system switches the layout with its own shortcut: on Windows `Win+Space` and
+`Ctrl+Shift` (or `Alt+Shift` where that is chosen in the input language
+settings), on Linux the desktop's shortcut (`Super+Space` in GNOME; in XFCE and
+KDE whatever the keyboard layout settings say), on macOS `Control+Space` or the
+`Fn`/🌐 key. KeySwitch adds three ways to them:
+
+- `Pause` with nothing to convert only switches the layout (`Control+Option+K` on
+  macOS), and so does the key of the setting «Преобразовать последнее слово
+  одной клавишей» (below);
+- the «Переключить на …» (switch to …) item of the tray menu;
+- the setting «Переключать раскладку одной клавишей» (switch the layout with a
+  single key) on the «Горячие клавиши» (hotkeys) page: either `Shift`, the left
+  or right `Shift` or `Ctrl`, pressed and released with no other key, switches
+  the layout EN ⇄ RU. A new installation has «Любой Shift» (either Shift); an
+  installation updated from an earlier version keeps what it had (off by
+  default). `Shift` with a letter, a click or a turn of the
+  wheel with the key held, `Ctrl+C` and a hold longer than half a second switch
+  nothing, and the key itself reaches the program as usual. The first word after
+  such a switch stays as typed, as after any manual switch. Leave it off where
+  the system already switches the layout on this key. It does not work together
+  with Sticky Keys. With «Ввод от других программ» (input from other programs)
+  on, a tap that comes from a remote computer switches the layout too. On
+  Wayland KeySwitch notices a touchpad scroll by the touch: a scroll whose
+  fingers were down before the key does not end the tap.
+
+The setting «Двойное нажатие переводит слово» (a double tap converts the word)
+below it: two quick taps of that key (the second at most half a second after the
+first) do what `Pause` does (`Control+Option+K` on macOS): they convert the last
+word, or give back a word KeySwitch has just corrected itself. The first tap has
+switched the layout already; the second takes it back and converts, so the
+layout ends as after `Pause`. With nothing to convert and text selected, a double
+tap does what `Shift+Pause` does (`Control+Option+L` on macOS): it retypes the
+selection in the other layout; with nothing selected, or a selection that cannot
+be read, it switches the layout, as `Pause` with no word does. A double tap
+offers no switching rule: the double press of `Pause` still does.
+
+The setting «Оба Shift выключают автопереключение» (both Shifts turn automatic
+switching off): the left and the right `Shift` pressed together and released with
+no other key turn automatic switching off or on, as the «Автопереключение» item
+of the tray menu and `Ctrl+Alt+P` do. A notice at the caret says «Автопереключение
+выключено» or «Автопереключение включено» for two seconds (its «Больше не
+показывать» button turns it off), and the tray icon shows the pause as usual.
+Where both `Shift` keys together already do something in the system, KeySwitch
+leaves that chord alone: on Linux it reads the XKB options from the X server,
+GNOME's settings and KDE's `kxkbrc`, and with `grp:shifts_toggle` (both Shifts
+switch the layout), `shift:both_capslock`, `shift:both_capslock_cancel` or
+`shift:both_shiftlock` the settings window says why the setting is unavailable;
+and where the system switched the layout while both keys were down, automatic
+switching stays as it was too.
+
+Both settings are on in a new installation and off in one updated from an
+earlier version: an update changes no setting. KeySwitch tells a new
+installation at its first start by its empty settings and data folders: any
+file there (settings, rules, history, hints, the log) means it is not a new
+installation. The first hint of a new installation names these keys and the
+page where they are changed.
+
+The setting «Преобразовать последнее слово одной клавишей» (convert the last
+word with a single key) on the same page offers the same keys but «Любой Shift»,
+and a tap counts
+there as it does here, but such a tap does what `Pause` does (`Control+Option+K`
+on macOS): it converts the last word, or switches the layout when there is
+nothing to convert, and a second tap right after the first offers a switching
+rule for the word. It works while autocorrection is paused and in excluded
+applications, as `Pause` does. It is off by default. One key cannot both switch
+the layout and convert: the settings window does not let one setting take a key
+the other one has (with «Любой Shift» both `Shift` keys are taken), and where a
+settings file edited by hand names one key in both, the key only switches the
+layout.
+
+## Switching rules
+
+To tell KeySwitch what to do with a particular word, press `Pause/Break` twice
+right after it. The word becomes the opposite of what the program did: a wrong
+correction is undone, a missed one is made. A prompt above the input position
+asks "Добавить правило переключения?" (add a switching rule?). `Enter` opens the
+rule window filled in from the situation: "keep the word" for an undone
+correction, "convert the word" for a missed one. The letters, the condition (the
+word contains them, starts with them or matches them), case sensitivity and the
+action can be changed there. The rule exists only after OK or `Enter` in that
+window; `Esc`, Cancel, typing on or letting the prompt time out store nothing. A
+single `Pause` and an undo with `Ctrl+Alt+Z` only fix the text and teach
+nothing. A rule is also made by itself when a word KeySwitch converted is erased
+with Backspace and typed again at the same place as it was typed, in the same
+layout (`тыгыдык` became `nsuslsr`, was erased and typed as `тыгыдык` in the Russian
+layout): the word is remembered as a "keep the word" rule, and a notice at the
+caret says so, "Слово «тыгыдык» запомнено: больше не переводится." (the word is
+remembered and no longer converted), with "Отменить" (undo), which removes the
+rule. Nothing is remembered when the converted form is typed again, when a click,
+a caret move, another window or Enter comes between the erasing and the typing,
+or when the erasing began sooner than the word can be read (within 0.6 seconds of
+the conversion). The setting "Запоминать слово, набранное заново после
+исправления" (remember a word typed again after a correction), beside the rules,
+turns this off. Rules outrank the model's decision; they are listed, added,
+edited and removed on the Maintenance page and switched off by the "Правила
+переключения" setting.
+
+## Input from other programs
+
+Keys other programs send on Windows - remote control (TeamViewer, AnyDesk),
+macros, on-screen keyboards - are not treated as typing by default: KeySwitch
+neither corrects words made of them, nor answers their `Pause`, nor holds their
+Enter back. When the controlling computer runs KeySwitch too, that copy corrects
+the words. The "Ввод от других программ" (input from other programs) setting
+restores the previous behaviour.
+
+## Windows: tray icon and updates
+
+After launch, KeySwitch appears in the notification area. Left- or right-click
+the `EN/RU` or flag icon to open its menu. Its Switch to action always offers
+the language opposite to the current one. Startup, start minimized, indicator,
+sound and notifications can be changed on the Appearance and System page.
+
+Windows 11 hides the icons of new programs behind the Show hidden icons arrow;
+only the user can bring `EN/RU` onto the taskbar: Settings → Personalization →
+Taskbar → Other system tray icons, the KeySwitch switch. If the laptop keyboard
+has no `Pause` key, assign the manual conversion to another key or chord (for
+example `Ctrl+Alt+K`) on the «Горячие клавиши» (hotkeys) page, item «Преобразовать
+последнее слово» (convert the last word).
+
+Automatic checks and installation are enabled by default on the Updates page.
+Thirty seconds after startup and every six hours thereafter, KeySwitch reads
+the latest stable release from
+[`olegius88/keyswitch`](https://github.com/olegius88/keyswitch/releases), then
+validates the exact Setup EXE name, URL, size and GitHub API SHA-256 digest. If
+a newer version exists, the per-user installer runs silently; KeySwitch exits
+and starts minimized again after installation. Automatic checking and
+installation can be disabled independently.
+
+## macOS: permission and updates
+
+On its first start KeySwitch asks for the Accessibility permission: without it the
+program cannot see the keyboard. It shows the system prompt itself, opens the
+settings pane where the switch lives and carries on without a restart once the
+permission is given. KeySwitch appears in the menu bar; the settings window is the
+same as on Windows. The manual conversion of a word and the double press that
+offers a rule are on `Control+Option+K`: a Mac has no `Pause` key. A setting that
+still holds `Pause` takes this shortcut once; another key you chose stays.
+
+KeySwitch updates itself on a Mac as on Windows: the Updates page has the automatic
+check and the automatic install, both on by default. 30 seconds after the start and
+then every six hours the program reads the latest stable release, downloads the
+archive for its processor and checks its size and SHA-256 against the GitHub API.
+The new version is unpacked beside the application and installed only if it is
+signed by the same developer as the installed one, names the expected version and
+starts. It then takes the place of the old one, the Accessibility permission stays,
+and KeySwitch starts again minimized (with the settings window, if it was open). If
+the new version does not start, the old one comes back, and the program does not
+install that version by itself again; the Install now («Установить сейчас») button
+installs it again.
+
+If you cannot write to the folder of the application (another user installed
+KeySwitch, or the account has no administrator rights), macOS asks for an
+administrator's password. An automatic check then only tells of the new version,
+and the install starts with the Install now button. An application macOS runs from
+a temporary copy (as it does when it is opened right where the archive was unpacked,
+or from a disk image) does not update itself: move it to Applications.
+
+## First run on Linux
+
+The application window includes a test field. Select EN, type `test `, then
+`ghbdtn` and stop: the default idle check runs after about 0.7 seconds to
+convert it to `привет` and select RU. Space requests an immediate check.
+The initial `test ` completes the default one-word protection after a manual
+language choice; that protection is intentional, not a lost event.
+For the reverse direction, select RU, type `тест `, then `руддщ` (the physical
+keys for `hello`). `Pause` requests manual conversion of the current word;
+technical logging explains why automatic correction was skipped.
+
+Probe the system backend without opening the application window (`keyswitch --diagnose` for the installed package):
+
+```bash
+./run.sh --diagnose
+```
+
+## Updates through APT
+
+Along with the application, the package installs the APT source
+`/etc/apt/sources.list.d/keyswitch.sources` and the public key
+`/etc/apt/keyrings/keyswitch-archive-keyring.asc` that signs the repository
+at <https://olegius88.github.io/keyswitch/>. From then on KeySwitch is updated
+with the rest of the system: Software Updater and `sudo apt upgrade` offer a
+new version like any other package. APT refreshes its package lists on the
+`apt-daily.timer` schedule; run `sudo apt update` to see a new version at once.
+
+The key is trusted for this repository alone: the source names it in
+`Signed-By`, and it never joins the set of keys APT trusts everywhere. To stop
+taking updates from here, add `Enabled: no` to the source file or delete it —
+dpkg keeps that decision through later package upgrades and removes the file on
+`sudo apt purge keyswitch`.
+
+The commands that install KeySwitch straight from the repository, without downloading a `.deb`, are in the
+[README](../README.en.md#updates-through-apt).
+
+Release checking inside the application stays a notification: KeySwitch shows
+the version it found and an Open release button, and APT performs the
+installation — the application never installs the system package in the
+background.
+
+## Wayland
+
+In a Wayland session no program sees the keys of other windows, so KeySwitch
+takes the keyboard at the kernel level. A separate process (`keyswitch
+--wayland-input-helper`) grabs the keyboards (`EVIOCGRAB`) and passes every key
+on through its own virtual keyboard on `/dev/uinput`, which also types the
+corrections. The desktop reports the layout and the active window:
+
+- **GNOME Shell 45–51** (verified on GNOME 50): the `keyswitch@io.github.olegius88.KeySwitch`
+  extension from the package. KeySwitch enables it; GNOME discovers a new
+  extension only at login, so log out and back in once after the first
+  installation. The extension also reports a password field, in an
+  application window and in the Shell's own dialogs (password prompts), so
+  that KeySwitch leaves it alone;
+- **KDE Plasma 6**: the `org.kde.keyboard` layout service and a KWin script;
+- **sway**: its IPC (`SWAYSOCK`).
+
+Other compositors (Hyprland, labwc, Wayfire and others) give a program no way
+to switch the layout, and KeySwitch does not start there; the diagnostics say so.
+
+KeySwitch does not take access to the keyboards itself, and the package does
+not grant it: an administrator enables it once.
+
+```bash
+sudo keyswitch --enable-wayland-input
+```
+
+The command installs the udev rule `/etc/udev/rules.d/60-keyswitch.rules` and
+applies it at once: the user of the active session gets read and write access
+to `/dev/uinput`, keyboards, mice and touchpads (the `uaccess` tag), with no
+`input` group and no root service. Mice are there so that a click resets the
+word being typed. **This means any program of that user can read every key,
+passwords included, and type keys of its own** — as any program can on X11 and
+Windows. To take it back: `sudo keyswitch --disable-wayland-input` removes the
+rule and the access to the devices at once. When KeySwitch runs from source
+(`./run.sh`), the command is the same with the path of the built program:
+`sudo target/release/keyswitch --enable-wayland-input`. KeySwitch lets the
+keyboards go on the lock screen and when another session takes the seat
+(`LockedHint` and `Active` of systemd-logind).
+
+If the main KeySwitch process hangs, the input process waits at most 0.25
+seconds for its answer, then lets keys through on its own and reports them so
+that none is lost; an input process that crashes is started again, and the
+kernel releases its grab.
+
+## System dependencies
+
+The Debian package installs them itself. A run from source (`./run.sh`) needs
+the same components; a standard current Ubuntu installation may already have
+them:
+
+```bash
+sudo apt install at-spi2-core curl libgtk-4-1 libadwaita-1-0 libxkbcommon0 \
+  libhunspell-1.7-0 hunspell-en-us hunspell-ru
+```
+
+Check the active XKB layout pair with:
+
+```bash
+setxkbmap -query
+```
+
+This release uses the first two XKB groups. Default settings require
+`layout: us,ru`: `detection.language_models` maps `["en_US", "ru_RU"]` by group
+index. Reversing the layouts is not equivalent without matching language-model
+configuration; the standard setup is `us,ru`.
+
+## Settings and data
+
+On Windows:
+
+- settings: `%APPDATA%\KeySwitch\config.json`;
+- history, switching rules, custom dictionaries and log:
+  `%LOCALAPPDATA%\KeySwitch`;
+- autostart: the per-user
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` registry key.
+
+On Linux:
+
+- settings: `~/.config/keyswitch/config.json`;
+- correction history: `~/.local/share/keyswitch/history.jsonl`;
+- switching rules: `~/.local/share/keyswitch/learning.json`;
+- optional per-user Hunspell dictionaries:
+  `~/.local/share/keyswitch/dictionaries/<locale>.aff/.dic`;
+- startup and optional technical-diagnostics log:
+  `~/.local/share/keyswitch/keyswitch.log`;
+- autostart entry: `~/.config/autostart/io.github.olegius88.KeySwitch.desktop`.
+
+These are default paths. Linux honors `XDG_CONFIG_HOME`/`XDG_DATA_HOME`;
+`KEYSWITCH_CONFIG_DIR` and `KEYSWITCH_DATA_DIR` override settings and data
+directories on both platforms, for example for isolated testing.
+
+`KeePassXC`, `1Password` and `Bitwarden` are excluded by default. A global
+observer alone does not know field semantics. Optional accessibility reading
+excludes recognized protected fields but is not a universal password detector.
+Other
+sensitive applications should be added by `.exe` name on Windows or by
+`WM_CLASS` on Linux using the Exclusions settings page.
+
+Detailed technical logging can be enabled on the Maintenance page on Windows
+or the About page on Linux. It records the decision reason, scores for both
+interpretations, the skip reason (`skipped_reason`) and the detector's shadow
+verdict for protected or disabled cases, context, the source and age of a
+manual layout change, whether a layout change was made by the engine itself
+or by the user, deferred pause corrections with their cause, early-switch
+events, the rule offer lifecycle, added rules and the values of changed settings.
+Because it may
+contain typed words and application names, technical mode is disabled by
+default. Engine diagnostic events replace excluded-application text with
+`<redacted>`; this is not a general personal-data scrubber for all error messages.
+Words that look like a password go into the technical log as stars: the word
+typed right after «пароль», «пароля», «паролю», «паролем», «пароле», «password»
+or «passwd» (typed in either layout) and every token of eight characters or more
+with both letters and digits in it, in the word itself, its readings and
+replacements and the words around it; a word typed after such a marker stays
+masked in later records that name it again. A password shorter than eight
+characters, or of letters alone, typed without such a word before it, is logged
+as typed.
+The ordinary log uses 1 MiB per file and two backups; technical mode uses
+5 MiB and five backups (`keyswitch.log.1` … `.5`), up to six files in total.
+Enabling technical mode rotates a nonempty current file. Disabling it does
+not immediately erase existing records or old backups. After reproducing the
+issue, disable the mode, review files for private data and save the current log
+and backups covering the incident. `context_decision` does not include the
+surrounding phrase; `correction_applied` confirms event submission, not the
+final text. See [troubleshooting](troubleshooting.md).
+
+The Base word model (KSLM) switch on the automatic-correction page disables only
+the baseline KSLM classifier; dictionaries, hard guards and the user's switching
+rules continue to work. The contextual assistant has a separate setting and
+is not disabled by this switch. Diagnostics show the bundled KSLM version and abbreviated
+SHA-256, or the reason for a safe fallback to the deterministic ensemble.
+Neither words nor model features are sent over the network.
+
+Confidence threshold and aggressive recognition configure the baseline
+detector's fallback heuristics, not the trained models' fixed thresholds.
+They can indirectly change the baseline decision seen by the assistant.
+Minimum length is not a universal ban on short words: explicit rules,
+reviewed short-word exceptions and contextual decisions can still apply.
