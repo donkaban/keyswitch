@@ -182,10 +182,11 @@ pub const APPEARANCE_BACKDROP_MICA: &str = "mica";
 pub const APPEARANCE_BACKDROP_ACRYLIC: &str = "acrylic";
 /// Settings the Python program never had. Each default leaves the engine as the Python's was in what the traces of the
 /// Python's engine type (`detection.remember_retyped` acts only on a word converted, erased and typed again as first
-/// typed, which none of them does; `applications.remote_key_interval_ms` is read by the Windows backend alone; the
-/// engine never reads `appearance.backdrop`, the look of a window), so those traces hold none of these keys and name the
-/// defaults without them (`settings_diagnostics::defaults_sha256`).
-pub const SETTINGS_SINCE_PYTHON: [&str; 8] = [
+/// typed, which none of them does; `applications.remote_key_interval_ms` is read by the Windows backend alone, and
+/// `general.sound_file` by the desktop programs that play the correction sound and by their settings windows, never by
+/// the engine; the engine never reads `appearance.backdrop`, the look of a window), so those traces hold none of these
+/// keys and name the defaults without them (`settings_diagnostics::defaults_sha256`).
+pub const SETTINGS_SINCE_PYTHON: [&str; 9] = [
     DETECTION_LAYOUT_SWITCH_KEY.path(),
     DETECTION_CONVERT_LAST_KEY.path(),
     DETECTION_DOUBLE_TAP_CONVERTS.path(),
@@ -193,6 +194,7 @@ pub const SETTINGS_SINCE_PYTHON: [&str; 8] = [
     HINTS_SETTING,
     DETECTION_REMEMBER_RETYPED.path(),
     APPLICATIONS_REMOTE_KEY_INTERVAL_MS.path(),
+    GENERAL_SOUND_FILE.path(),
     APPEARANCE_BACKDROP.path(),
 ];
 /// Their defaults are the ones Punto Switcher has for the same commands, so a user coming from it finds them where
@@ -229,6 +231,7 @@ macro_rules! for_each_setting {
             GENERAL_AUTOSTART, GeneralAutostart, bool, "general.autostart";
             GENERAL_NOTIFICATIONS, GeneralNotifications, bool, "general.notifications";
             GENERAL_SOUND, GeneralSound, bool, "general.sound";
+            GENERAL_SOUND_FILE, GeneralSoundFile, String, "general.sound_file";
             GENERAL_KEEP_HISTORY, GeneralKeepHistory, bool, "general.keep_history";
             GENERAL_HINTS, GeneralHints, bool, "general.hints";
             DETECTION_LAYOUTS, DetectionLayouts, Vec<String>, "detection.layouts";
@@ -310,6 +313,7 @@ pub static DEFAULT_SETTINGS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
             "autostart": true,
             "notifications": true,
             "sound": false,
+            "sound_file": "",
             "keep_history": true,
             // The one-time hints at the caret, the tray icon and in the settings window (HINTS_SETTING).
             "hints": true,
