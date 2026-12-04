@@ -567,6 +567,13 @@ pub fn look_rebuilds(shown: Option<(bool, WindowBackdrop)>, wanted: (bool, Windo
     !when_changed || shown != Some(wanted)
 }
 
+/// Whether a setting is one of the look of the settings window, its scheme or its background: a change of it may make
+/// the controls again, so the window leaves the old ones alone until it knows.
+#[must_use]
+pub fn changes_look(path: &str) -> bool {
+    path == APPEARANCE_THEME.path() || path == APPEARANCE_BACKDROP.path()
+}
+
 /// Whether `point` lies in one of `rects`, each `(left, top, right, bottom)` with the right and bottom edges outside, as
 /// a Windows rectangle has them.
 #[must_use]
@@ -1484,6 +1491,12 @@ mod tests {
         assert!(look_rebuilds(Some((true, Acrylic)), (true, Solid), true));
         assert!(look_rebuilds(Some((true, Mica)), (true, Acrylic), true));
         assert!(!look_rebuilds(Some((true, Acrylic)), (true, Acrylic), true));
+    }
+
+    #[test]
+    fn the_scheme_and_the_background_are_the_settings_of_the_look() {
+        assert!(changes_look(APPEARANCE_THEME.path()) && changes_look(APPEARANCE_BACKDROP.path()));
+        assert!(!changes_look(DETECTION_BOTH_SHIFTS_TOGGLE.path()));
     }
 
     #[test]
