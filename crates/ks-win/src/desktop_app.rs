@@ -30,11 +30,10 @@ use ks_ui::constants::HINT_TICK_INTERVAL_MS;
 use ks_ui::hints::{Click, EngineInput, HintPresenter, HintView, Hints, Moment, Opens, RUNNING_PLATFORM, SettingsPage, subscribe as subscribe_hints};
 use ks_ui::windows_ui_model::ShownStatus;
 use serde_json::Value;
-use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::{GENERIC_WRITE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_WRITE, OPEN_EXISTING, WriteFile};
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
-use windows_sys::Win32::System::SystemInformation::{GetLocalTime, OSVERSIONINFOW};
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::System::Threading::ExitProcess;
 use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -136,13 +135,7 @@ fn local_time() -> LocalTime {
 
 /// `platform.platform()` as Python words it on Windows: `Windows-11-10.0.26100-SP0`.
 fn platform_description() -> String {
-    // SAFETY: RtlGetVersion fills the structure whose size it is told.
-    let (major, minor, build) = unsafe {
-        let mut info: OSVERSIONINFOW = std::mem::zeroed();
-        info.dwOSVersionInfoSize = (size_of::<OSVERSIONINFOW>()).low::<u32>();
-        RtlGetVersion(&raw mut info);
-        (info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber)
-    };
+    let (major, minor, build) = crate::win32_controls::windows_version();
     let release = if major >= 10 && build >= 22000 { "11" } else if major >= 10 { "10" } else { "8" };
     format!("Windows-{release}-{major}.{minor}.{build}-SP0")
 }
