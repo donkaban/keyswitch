@@ -97,7 +97,7 @@ fn stopped_by_signal(name: &str, arguments: &[&str]) -> Option<i32> {
     let said = child.stderr.take().expect("its standard error");
     std::thread::spawn(move || {
         for line in BufReader::new(said).lines().map_while(Result::ok) {
-            if line == "keyswitch: ready" {
+            if line.contains("keyswitch: ready") {
                 let _ = ready.send(());
             }
         }
