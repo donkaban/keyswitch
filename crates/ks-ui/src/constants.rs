@@ -19,6 +19,16 @@ pub const CORRECTION_SOUND_LONGEST_SECONDS: u64 = 5;
 /// The longest file name `PlaySound` of Windows takes: 256 characters with the terminating NUL
 /// (https://learn.microsoft.com/en-us/previous-versions/dd743680(v=vs.85)).
 pub const WINDOWS_SOUND_PATH_MAX_CHARACTERS: usize = 255;
+/// What a settings window shows for an empty `general.sound_file`.
+pub const SOUND_DEFAULT_LABEL: &str = "Системный звук";
+/// How much of a sound file the Windows check reads to find the RIFF WAVE header and the `fmt ` chunk `PlaySound` needs.
+/// `fmt ` comes before `data`, and the chunks that may stand before it (`JUNK`, `bext`) are far shorter.
+pub const WINDOWS_SOUND_HEADER_BYTES: u64 = 65_536;
+/// The start of a RIFF WAVE file (`RIFF`, its size, `WAVE`), and the id or the size at the head of each chunk after it.
+pub const RIFF_WAVE_HEADER_BYTES: usize = 12;
+pub const RIFF_FIELD_BYTES: usize = 4;
+/// The shortest body of a `fmt ` chunk: `PCMWAVEFORMAT`, 16 bytes.
+pub const WAVE_FORMAT_MIN_BYTES: u32 = 16;
 
 // ---- the one-time hints (`hints`)
 /// A hint at the caret waits until no key has been pressed for this long, so that it never appears in the middle of a

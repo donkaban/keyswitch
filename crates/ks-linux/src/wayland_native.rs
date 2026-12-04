@@ -38,6 +38,7 @@ use zbus::{MatchRule, Message};
 
 use crate::wayland_access::access_hint;
 use crate::wayland_backend::{NativeKeyEvent, NativeListener, ReadyCallback, WaylandApi, join_within};
+use crate::constants::BITS_PER_BYTE;
 use crate::wayland_constants::{EVDEV_READ_BATCH_EVENTS, EVIOCGID, EVDEV_NAME_BUFFER_BYTES, EVIOCGNAME_256, EVIOCGPHYS_256, EVIOCGBIT_EV_8, EVDEV_SMALL_BITMAP_BYTES, EVIOCGBIT_KEY_96, EVDEV_KEY_BITMAP_BYTES, EVIOCGBIT_REL_8, EVIOCGBIT_ABS_8, UI_SET_EVBIT, EV_SYN, EV_KEY, EV_REL, WAYLAND_UINPUT_MAX_KEYCODE, UI_SET_KEYBIT, UI_SET_RELBIT, EV_LED, WAYLAND_FORWARDED_LEDS, WAYLAND_POINTER_REL_AXES, EVDEV_BTN_MOUSE, EVDEV_BTN_TASK, UI_SET_LEDBIT, BUS_I8042, WAYLAND_UINPUT_VENDOR_ID, WAYLAND_UINPUT_PRODUCT_ID, WAYLAND_UINPUT_VERSION, UINPUT_MAX_NAME_BYTES, UI_DEV_SETUP, UI_DEV_CREATE, UI_DEV_DESTROY, EVIOCSCLOCKID, EVIOCGRAB, EVIOCGKEY_96, EVIOCGLED_8, LED_CAPSL, IN_NONBLOCK, IN_CLOEXEC, IN_CREATE, IN_ATTRIB, IN_DELETE, INOTIFY_READ_BUFFER_BYTES, INOTIFY_EVENT_HEADER_BYTES, WAYLAND_REPEAT_DEFAULT_DELAY_MS, UINT32_MODULO_MASK, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, WAYLAND_KEYMAP_WAIT_SECONDS, WAYLAND_XKB_KEYCODE_OFFSET, XKB_KEYSYM_NAME_BUFFER_BYTES, WAYLAND_IPC_TIMEOUT_SECONDS, WAYLAND_SEAT_INTERFACE_MAX_VERSION, WL_SEAT_CAPABILITY_KEYBOARD, WAYLAND_KEYMAP_ROUNDTRIPS, WAYLAND_DBUS_CALL_TIMEOUT_MS, LAYOUT_SWITCH_POLL_SECONDS, SWAY_IPC_HEADER_BYTES, SWAY_IPC_GET_INPUTS, SWAY_IPC_GET_TREE, SWAY_IPC_RUN_COMMAND, SWAY_IPC_SUBSCRIBE, SWAY_IPC_EVENT_INPUT, SWAY_IPC_EVENT_WINDOW, WAYLAND_HELPER_RESTARTS, WAYLAND_HELPER_RESTART_DELAY_SECONDS};
 use crate::wayland_desktop::{DesktopWindowInfo, DesktopSnapshot, parse_gnome_state, GNOME_DBUS_NAME, GNOME_DBUS_PATH, GNOME_DBUS_INTERFACE, GNOME_EXTENSIONS_BUS_NAME, GNOME_EXTENSIONS_PATH, GNOME_EXTENSIONS_INTERFACE, GNOME_EXTENSION_UUID, parse_kwin_report, KdeWindowIdMap, KDE_KEYBOARD_BUS_NAME, KDE_KEYBOARD_PATH, KDE_KEYBOARD_INTERFACE, parse_kde_layouts, KWIN_BUS_NAME, KWIN_SCRIPTING_PATH, KWIN_SCRIPTING_INTERFACE, KWIN_SCRIPT_INTERFACE, build_kwin_watcher_script, KwinAction, build_kwin_action_script, encode_sway_ipc, decode_sway_ipc_header, parse_sway_inputs, parse_sway_focused_window, sway_switch_layout_command, find_sway_window_by_pid, sway_popup_move_command, sway_focus_command, detect_desktop_kind, DesktopKind};
 use crate::wayland_helper::{RawInputEvent, InputDeviceInfo, HelperOs, seconds, WaylandInputHelper, Flag, HelperClient, HelperKey, HelperCallbacks, classify_input_device};
@@ -62,8 +63,6 @@ pub const LOGIND_MANAGER_IFACE: &str = "org.freedesktop.login1.Manager";
 pub const LOGIND_USER_IFACE: &str = "org.freedesktop.login1.User";
 pub const LOGIND_SESSION_IFACE: &str = "org.freedesktop.login1.Session";
 pub const DBUS_PROPERTIES_IFACE: &str = "org.freedesktop.DBus.Properties";
-
-const BITS_PER_BYTE: usize = 8;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)

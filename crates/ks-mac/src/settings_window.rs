@@ -12,14 +12,14 @@ use ks_engine::LearningPrompt;
 use ks_engine::engine::{Hotkey, single_key_conflict};
 use ks_engine::rule_editor::{RuleDraft, build_rule, draft_from_prompt, layout_hint, prompt_word_line};
 use ks_ui::hints::{HintView, Place};
-use ks_ui::windows_ui_model::{hotkey_problem_text, is_hotkey_setting, settings_window_title, SettingSpec, truthy, ControlKind, control_text, choice_value, parse_number, status_line, string_list, history_row, learning_count_text, rule_row, catalog_label, autocorrection_settings, trigger_settings, application_settings, manual_switch_settings, hotkey_settings, system_settings, diagnostic_settings, rule_settings, update_view};
+use ks_ui::windows_ui_model::{hotkey_problem_text, is_hotkey_setting, settings_window_title, SettingSpec, truthy, ControlKind, control_text, choice_value, parse_number, status_line, string_list, history_row, learning_count_text, rule_row, catalog_label, autocorrection_settings, trigger_settings, application_settings, manual_switch_settings, hotkey_settings, system_settings, diagnostic_settings, rule_settings, sound_file_problem, update_view};
 use ks_updates::UpdateSnapshot;
 use objc2::encode::{Encode, Encoding, RefEncode};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
 use serde_json::{Value, json};
 
-use crate::constants::{BOX_TITLE_NONE, BOX_TYPE_CUSTOM, HINT_CARD_CORNER_POINTS, HINT_MARKER_BORDER_POINTS, HINT_MARKER_CORNER_POINTS, HINT_MARKER_INSET_POINTS, SOUND_BUTTON_GAP_POINTS, SOUND_BUTTON_WIDTH_POINTS, WINDOW_ORDER_BELOW};
+use crate::constants::{BOX_TITLE_NONE, BOX_TYPE_CUSTOM, HINT_CARD_CORNER_POINTS, HINT_MARKER_BORDER_POINTS, HINT_MARKER_CORNER_POINTS, HINT_MARKER_INSET_POINTS, SOUND_BUTTON_GAP_POINTS, SOUND_BUTTON_WIDTH_POINTS, SOUND_FILE_FORMATS, WINDOW_ORDER_BELOW};
 use crate::desktop_app::{self, Services, awaiting_permission, quit};
 use crate::hint_panel::{card_view, hint_target};
 use crate::hint_place::{page_slot, settings_page};
@@ -760,12 +760,7 @@ fn action(tag: isize) {
             let file = settings.get(GENERAL_SOUND_FILE.path()).and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
             if !play_correction_sound(&file) {
                 let file = file.trim();
-                let name = std::path::Path::new(file).file_name().map_or_else(|| file.to_owned(), |name| name.to_string_lossy().into_owned());
-                alert_later(if std::path::Path::new(file).is_file() {
-                    format!("Файл «{name}» не удалось сыграть, звучит системный звук.")
-                } else {
-                    format!("Файл «{name}» не найден, звучит системный звук.")
-                });
+                alert_later(sound_file_problem(file, std::path::Path::new(file).is_file(), SOUND_FILE_FORMATS));
             }
         }
         _ => {}

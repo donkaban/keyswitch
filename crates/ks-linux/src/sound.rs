@@ -21,12 +21,14 @@ use std::time::{Duration, Instant};
 
 use ks_cast::To as _;
 use ks_ui::constants::CORRECTION_SOUND_LONGEST_SECONDS;
+use ks_ui::windows_ui_model::{has_sound_file, sound_file_problem};
 
 use crate::constants::{
     BITS_PER_BYTE, CHIME_AMPLITUDE, CHIME_ATTACK_MS, CHIME_DURATION_MS, CHIME_FILE_NAME, CHIME_PITCH_HZ, CHIME_PLAYER, CHIME_PLAYER_ARGUMENTS,
-    CHIME_SAMPLE_RATE_HZ, MILLISECONDS_PER_SECOND, SOUND_DEFAULT_LABEL, SOUND_FILE_PLAYERS, SOUND_POLL_MS, SOUND_THEME_EVENT, SYSTEM_SOUND_FILES,
-    WAV_BITS_PER_SAMPLE, WAV_CHANNELS, WAV_FMT_CHUNK_BYTES, WAV_FORMAT_PCM, WAV_HEADER_BYTES, WAV_RIFF_PREAMBLE_BYTES,
+    CHIME_SAMPLE_RATE_HZ, MILLISECONDS_PER_SECOND, SOUND_CLOSE_WAIT_SECONDS, SOUND_FILE_FORMATS, SOUND_FILE_PLAYERS, SOUND_POLL_MS, SOUND_THEME_EVENT,
+    SYSTEM_SOUND_FILES, WAV_BITS_PER_SAMPLE, WAV_CHANNELS, WAV_FMT_CHUNK_BYTES, WAV_FORMAT_PCM, WAV_HEADER_BYTES, WAV_RIFF_PREAMBLE_BYTES,
 };
+use crate::wayland_backend::join_within;
 
 /// A sound asked for: on a correction, or by the button of the settings window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,43 +83,17 @@ impl Default for SoundTiming {
     }
 }
 
-/// Whether `general.sound_file` names a file: a blank value is the desktop's sound.
-#[must_use]
-pub fn has_sound_file(file: &str) -> bool {
-    !file.trim().is_empty()
-}
-
 /// Whether the display's bell alone is the sound: no file chosen, and the bell is the desktop's (X11).
 #[must_use]
 pub fn bell_alone(file: &str, display_bell: bool) -> bool {
     display_bell && !has_sound_file(file)
 }
 
-/// What the settings window shows for `general.sound_file`: the file's name, or `SOUND_DEFAULT_LABEL` when none is set.
-#[must_use]
-pub fn sound_file_label(file: &str) -> String {
-    if !has_sound_file(file) {
-        return SOUND_DEFAULT_LABEL.to_owned();
-    }
-    Path::new(file).file_name().and_then(OsStr::to_str).unwrap_or(file).to_owned()
-}
-
-/// What the settings window says when the chosen file did not play: whether it is there at all.
-#[must_use]
-pub fn sound_file_problem(file: &str, exists: bool) -> String {
-    let name = sound_file_label(file);
-    if exists {
-        format!("Файл «{name}» не удалось сыграть, звучит системный звук. Надёжнее всего файлы WAV и OGG.")
-    } else {
-        format!("Файл «{name}» не найден, звучит системный звук.")
-    }
-}
-
 /// The program's own chime: a 16-bit mono PCM WAV of `CHIME_DURATION_MS` at `CHIME_PITCH_HZ`, rising over
 /// `CHIME_ATTACK_MS` and falling to silence over the rest.
 #[must_use]
 pub fn synthesize_chime_wav() -> Vec<u8> {
-    let bytes_per_sample = WAV_BITS_PER_SAMPLE / BITS_PER_BYTE;
+    let bytes_per_sample = (usize::from(WAV_BITS_PER_SAMPLE) / BITS_PER_BYTE).to::<u16>();
     let sample_count = (CHIME_SAMPLE_RATE_HZ * CHIME_DURATION_MS / MILLISECONDS_PER_SECOND).to::<usize>();
     let attack_samples = (CHIME_SAMPLE_RATE_HZ * CHIME_ATTACK_MS / MILLISECONDS_PER_SECOND).to::<usize>().max(1);
     let data_bytes = (sample_count * usize::from(bytes_per_sample)).to::<u32>();
@@ -217,7 +193,7 @@ impl Worker {
                 return Ok(());
             }
             if request.preview {
-                (self.report)(sound_file_problem(&request.file, exists));
+                (self.report)(sound_file_problem(&request.file, exists, SOUND_FILE_FORMATS));
             }
         }
         if request.display_bell {
@@ -328,11 +304,12 @@ impl SoundPlayer {
         }
     }
 
-    /// Stops what plays and ends the thread.
+    /// Stops what plays and ends the thread, waiting for it `SOUND_CLOSE_WAIT_SECONDS` at most: a thread held in the
+    /// sound library is left behind, so that closing the program never hangs on a sound.
     pub fn close(&self) {
         self.sender.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(handle) = self.worker.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            let _ = handle.join();
+            join_within(handle, SOUND_CLOSE_WAIT_SECONDS);
         }
     }
 }
@@ -487,18 +464,9 @@ mod tests {
     const BADLY: Goes = Goes::Ends { looks: 0, well: false };
 
     #[test]
-    fn labels_and_reports_name_the_file() {
-        assert_eq!(sound_file_label(""), SOUND_DEFAULT_LABEL);
-        assert_eq!(sound_file_label("   "), SOUND_DEFAULT_LABEL);
-        assert_eq!(sound_file_label("/home/user/click.wav"), "click.wav");
-        // A name with spaces at its ends is a name like any other.
-        assert_eq!(sound_file_label("/home/user/click.wav "), "click.wav ");
-        assert_eq!(sound_file_label("/"), "/");
-        assert!(has_sound_file(" a ") && !has_sound_file(" \t"));
+    fn the_bell_alone_rings_for_no_file_on_x11() {
         assert!(bell_alone("", true) && bell_alone("  ", true));
         assert!(!bell_alone("/a.wav", true) && !bell_alone("", false));
-        assert_eq!(sound_file_problem("/a/b.m4a", true), "Файл «b.m4a» не удалось сыграть, звучит системный звук. Надёжнее всего файлы WAV и OGG.");
-        assert_eq!(sound_file_problem("/a/b.wav", false), "Файл «b.wav» не найден, звучит системный звук.");
         assert_eq!(SoundTiming::default(), SoundTiming { longest: Duration::from_secs(5), poll: Duration::from_millis(SOUND_POLL_MS) });
     }
 
@@ -533,7 +501,7 @@ mod tests {
         let mut it = setup(&[], &["/s/a.m4a"], folder("unused"));
         assert!(it.worker.play(&request("/s/a.m4a", true, true)).is_ok());
         assert_eq!(said(&it.log), ["run pw-play /s/a.m4a", "run paplay /s/a.m4a", "canberra /s/a.m4a", "beep"]);
-        assert_eq!(*it.reports.lock().unwrap(), [sound_file_problem("/s/a.m4a", true)]);
+        assert_eq!(*it.reports.lock().unwrap(), ["Файл «a.m4a» не удалось сыграть, звучит системный звук. Надёжнее всего файлы WAV и OGG."]);
         // A correction says nothing of it.
         let mut it = setup(&[], &["/s/a.m4a"], folder("unused"));
         assert!(it.worker.play(&request("/s/a.m4a", true, false)).is_ok());
@@ -542,7 +510,7 @@ mod tests {
         let mut it = setup(&[], &[], folder("unused"));
         assert!(it.worker.play(&request("/s/gone.wav", true, true)).is_ok());
         assert_eq!(said(&it.log), ["beep"]);
-        assert_eq!(*it.reports.lock().unwrap(), [sound_file_problem("/s/gone.wav", false)]);
+        assert_eq!(*it.reports.lock().unwrap(), ["Файл «gone.wav» не найден, звучит системный звук."]);
     }
 
     #[test]
@@ -657,6 +625,47 @@ mod tests {
         player.play(request("/s/third.ogg", true, false));
         player.close();
         assert_eq!(said(&log).iter().filter(|line| line.starts_with("run pw-play /s/third.ogg")).count(), 1);
+    }
+
+    /// An output held inside the sound library for a while, as libcanberra's PulseAudio driver is while it waits for the
+    /// sound server; it says when it is inside.
+    struct HeldOutput {
+        entered: mpsc::Sender<()>,
+    }
+
+    impl SoundOutput for HeldOutput {
+        fn play_event(&mut self, _event: &str, _theme: &str) -> Option<Box<dyn Playing>> {
+            self.entered.send(()).unwrap();
+            thread::sleep(Duration::from_secs(3));
+            None
+        }
+
+        fn play_file(&mut self, _path: &Path) -> Option<Box<dyn Playing>> {
+            None
+        }
+
+        fn run(&mut self, _program: &str, _arguments: &[&OsStr]) -> Option<Box<dyn Playing>> {
+            None
+        }
+
+        fn file_exists(&self, _path: &Path) -> bool {
+            false
+        }
+
+        fn beep(&mut self) {}
+    }
+
+    #[test]
+    fn closing_leaves_behind_a_thread_held_in_the_sound_library() {
+        let (entered, inside) = mpsc::channel();
+        let make: MakeOutput = Box::new(move || -> Box<dyn SoundOutput> { Box::new(HeldOutput { entered }) });
+        let player = SoundPlayer::new(make, folder("held"), SHORT, Box::new(|_| {}));
+        player.play(request("", false, false));
+        inside.recv_timeout(Duration::from_secs(10)).unwrap();
+        let closing = Instant::now();
+        player.close();
+        let waited = closing.elapsed();
+        assert!(waited >= Duration::from_secs_f64(SOUND_CLOSE_WAIT_SECONDS) && waited < Duration::from_secs(2), "{waited:?}");
     }
 
     #[test]

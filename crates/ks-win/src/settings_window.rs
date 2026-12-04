@@ -15,7 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ks_backend::backend::InputBackend;
 use ks_config::config::SettingsStore;
@@ -58,7 +58,7 @@ use crate::win32_controls::{self as w32, Brushes, Fonts, MessageKind, Themed, sc
 use crate::windows_backend::key_name_exists;
 use crate::windows_native::wide;
 use crate::windows_system::{WindowsApplicationCatalog, open_directory};
-use crate::windows_ui_model::{hotkey_problem_text, is_hotkey_setting, settings_window_title, PROMPT_BORDER, UpdateController, SettingSpec, ControlKind, UpdateView, dark_from_apps_use_light_theme, update_view, PAGE_NAMES, UpdateSnapshot, py_str, truthy, Palette, palette, dark_theme, stepped_text, choice_value, parse_number, control_text, status_line, string_list, sorted_casefold, with_application, capture_hint_text, catalog_label, with_word, without, history_row, learning_count_text, rule_row, log_state_text, DiagnosticsInput, diagnostics_text, RESET_BUTTON_LABEL, RESET_BUTTON_HINT, autocorrection_settings, trigger_settings, application_settings, manual_switch_settings, hotkey_settings, windows_system_settings, windows_sound_file_problem, update_settings, diagnostic_settings, rule_settings, locations_text};
+use crate::windows_ui_model::{hotkey_problem_text, is_hotkey_setting, settings_window_title, PROMPT_BORDER, UpdateController, SettingSpec, ControlKind, UpdateView, dark_from_apps_use_light_theme, update_view, PAGE_NAMES, UpdateSnapshot, py_str, truthy, Palette, palette, dark_theme, stepped_text, choice_value, parse_number, control_text, status_line, string_list, sorted_casefold, with_application, capture_hint_text, catalog_label, with_word, without, history_row, learning_count_text, rule_row, log_state_text, DiagnosticsInput, diagnostics_text, RESET_BUTTON_LABEL, RESET_BUTTON_HINT, autocorrection_settings, trigger_settings, application_settings, manual_switch_settings, hotkey_settings, windows_system_settings, windows_sound_file_problem, sound_file_head, update_settings, diagnostic_settings, rule_settings, locations_text};
 
 const LOGGER: &str = "keyswitch.desktop_ui";
 const ID_BASE: usize = 1000;
@@ -68,6 +68,10 @@ const TIMER_CAPTURE: usize = 4;
 const WM_APP_REFRESH_RULES: u32 = 0x8000 + 40;
 /// The window tells itself to say why a hotkey was not stored, once the field that held it has let the keyboard go.
 const WM_APP_HOTKEY_PROBLEM: u32 = 0x8000 + 41;
+/// The sound thread tells the window why the file «Проверить звук» asked for did not play; the text waits in
+/// `SOUND_PROBLEM`.
+const WM_APP_SOUND_PROBLEM: u32 = 0x8000 + 42;
+static SOUND_PROBLEM: Mutex<Option<String>> = Mutex::new(None);
 
 // ------------------------------------------------------------------------------------------------------- the model
 
@@ -640,6 +644,13 @@ impl Ui {
                 }
                 Some(0)
             }
+            WM_APP_SOUND_PROBLEM => {
+                let problem = SOUND_PROBLEM.lock().unwrap_or_else(PoisonError::into_inner).take();
+                if let Some(problem) = problem {
+                    w32::message_box(self.window, "Звуковой файл", &format!("{problem}\nВместо него звучит системный звук."), MessageKind::Error);
+                }
+                Some(0)
+            }
             _ => None,
         }
     }
@@ -1205,8 +1216,8 @@ impl Ui {
             Button::PickExecutable => self.pick_executable(),
             Button::PickSoundFile => {
                 let Some(chosen) = w32::pick_sound_file(self.window, "Выберите звуковой файл") else { return };
-                // The dialog gives a full path to a file that is there; only its length can stand in the way.
-                if let Some(problem) = windows_sound_file_problem(&chosen, &|path| std::path::Path::new(path).is_file()) {
+                // The dialog gives a full path to a file it has just shown; its length or its kind can stand in the way.
+                if let Some(problem) = windows_sound_file_problem(&chosen, &sound_file_head) {
                     w32::message_box(self.window, "Звуковой файл", &problem, MessageKind::Error);
                 } else if let Err(error) = self.settings().set(GENERAL_SOUND_FILE.path(), json!(chosen), true) {
                     logsetup::warning(LOGGER, &format!("Не удалось сохранить настройку {}: {error}", GENERAL_SOUND_FILE.path()));
@@ -1219,9 +1230,16 @@ impl Ui {
                     self.save_control(index);
                 }
                 let sound_file = self.settings().get(GENERAL_SOUND_FILE.path()).map_or_else(String::new, |value| py_str(&value));
-                if let Err(problem) = w32::play_correction_sound(&sound_file) {
-                    w32::message_box(self.window, "Звуковой файл", &format!("{problem}\nВместо него звучит системный звук."), MessageKind::Error);
-                }
+                // The sound thread says why the file did not play; the window shows it on its own thread.
+                let window = self.window.to::<isize>();
+                w32::play_correction_sound(
+                    &sound_file,
+                    Some(Box::new(move |problem| {
+                        *SOUND_PROBLEM.lock().unwrap_or_else(PoisonError::into_inner) = Some(problem);
+                        // SAFETY: a message posted to the settings window, which lives as long as the program.
+                        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(window.pointer_mut::<std::ffi::c_void>(), WM_APP_SOUND_PROBLEM, 0, 0) };
+                    })),
+                );
             }
             Button::RemoveApplication => self.remove_listed("exclusions.applications", self.controls.borrow().application_list),
             Button::LoadCatalog => self.load_catalog(),

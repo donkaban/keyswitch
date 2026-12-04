@@ -29,7 +29,7 @@ use ks_ui::hints::{HintView, Place};
 use ks_ui::windows_ui_model::{
     BOTH_SHIFTS_TOGGLE_TITLE, DOUBLE_TAP_CONVERTS_TITLE, EARLY_SWITCH_TITLE, HINTS_SETTING_DESCRIPTION, HINTS_SETTING_TITLE,
     REMEMBER_RETYPED_DESCRIPTION, REMEMBER_RETYPED_TITLE, both_shifts_toggle_subtitle, double_tap_converts_description, hotkey_problem_text,
-    settings_window_title,
+    settings_window_title, sound_file_label,
 };
 use ks_context::typo_correction::{
     CORRECT_TYPOS_ENGLISH_DESCRIPTION, CORRECT_TYPOS_ENGLISH_TITLE, CORRECT_TYPOS_TITLE, correct_typos_description,
@@ -676,7 +676,7 @@ impl MainWindow {
                 }
                 Control::SoundFile { row, clear } => {
                     let current = value.as_str().unwrap_or("");
-                    row.set_subtitle(&crate::sound::sound_file_label(current));
+                    row.set_subtitle(&sound_file_label(current));
                     // Anything stored can be cleared, even blanks typed into the settings file by hand.
                     clear.set_sensitive(!current.is_empty());
                 }
@@ -1677,7 +1677,7 @@ impl Builder<'_> {
             .get(GENERAL_SOUND_FILE.path())
             .and_then(|value| value.as_str().map(str::to_owned))
             .unwrap_or_default();
-        let sound_row = action_row("Звуковой файл", &crate::sound::sound_file_label(&current_sound));
+        let sound_row = action_row("Звуковой файл", &sound_file_label(&current_sound));
         let test_sound = button("Проверить");
         test_sound.connect_clicked(|_| gtk_app::preview_sound());
         let pick_sound = button("Выбрать…");

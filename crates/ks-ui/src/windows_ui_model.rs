@@ -4,6 +4,7 @@
 
 use ks_cast::To as _;
 use std::fmt;
+use std::io::Read as _;
 use std::sync::{Mutex, PoisonError};
 
 use ks_config::app_quirks::MENTION_HEADS;
@@ -35,8 +36,8 @@ use serde_json::{Map, Value, json};
 use crate::tray_model::AUTO_SWITCH_LABEL;
 use crate::constants::{
     CONFIDENCE_SETTING_STEP, CONVERT_HOTKEY_NAME, CORRECTION_SOUND_LONGEST_SECONDS, HISTORY_LIMIT_SETTING_MAX, HISTORY_LIMIT_SETTING_MIN,
-    HISTORY_LIMIT_SETTING_STEP, NUMBER_DISPLAY_DECIMAL_PLACES, PAUSE_DELAY_SETTING_STEP_SECONDS, UPDATE_CHECK_INTERVAL_MS,
-    WINDOWS_SOUND_PATH_MAX_CHARACTERS,
+    HISTORY_LIMIT_SETTING_STEP, NUMBER_DISPLAY_DECIMAL_PLACES, PAUSE_DELAY_SETTING_STEP_SECONDS, RIFF_FIELD_BYTES, RIFF_WAVE_HEADER_BYTES,
+    SOUND_DEFAULT_LABEL, UPDATE_CHECK_INTERVAL_MS, WAVE_FORMAT_MIN_BYTES, WINDOWS_SOUND_HEADER_BYTES, WINDOWS_SOUND_PATH_MAX_CHARACTERS,
 };
 
 /// The titles of the pages the hints name (`hints`); the GTK window's pages have the same titles, and the macOS window
@@ -507,9 +508,11 @@ pub fn windows_system_settings() -> Vec<SettingSpec> {
 /// the way. `PlaySound` takes a name of at most `WINDOWS_SOUND_PATH_MAX_CHARACTERS` characters and looks for a name
 /// that is not a full path in the current folder, the Windows folders and `PATH`
 /// (https://learn.microsoft.com/en-us/previous-versions/dd743680(v=vs.85)), so such a name would play some other file or
-/// none; `is_file` says whether a file is there.
+/// none. `head` gives the start of the file (`sound_file_head`), None when there is none to read. In its asynchronous
+/// mode `PlaySound` is not said to fail on a file it cannot play, so a file that is not RIFF WAVE with its `fmt ` chunk
+/// is refused here, before it is played.
 #[must_use]
-pub fn windows_sound_file_problem(path: &str, is_file: &dyn Fn(&str) -> bool) -> Option<String> {
+pub fn windows_sound_file_problem(path: &str, head: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<String> {
     let mut start = path.chars();
     let drive = start.next().is_some_and(|letter| letter.is_ascii_alphabetic()) && start.next() == Some(':') && start.next().is_some_and(|slash| slash == '\\' || slash == '/');
     if !drive && !path.starts_with("\\\\") {
@@ -520,7 +523,64 @@ pub fn windows_sound_file_problem(path: &str, is_file: &dyn Fn(&str) -> bool) ->
             "Путь к файлу длиннее {WINDOWS_SOUND_PATH_MAX_CHARACTERS} знаков, такой Windows не сыграет. Положите файл в папку с путём короче."
         ));
     }
-    (!is_file(path)).then(|| format!("Файл не найден: {path}"))
+    let Some(bytes) = head(path) else { return Some(format!("Файл не найден: {path}")) };
+    (!is_wave(&bytes)).then(|| format!("Файл не в формате WAV: {path}. Windows играет только файлы WAV."))
+}
+
+/// The first `WINDOWS_SOUND_HEADER_BYTES` of the file at `path`; None when it cannot be read (no file there, a folder, no
+/// access).
+#[must_use]
+pub fn sound_file_head(path: &str) -> Option<Vec<u8>> {
+    let mut head = Vec::new();
+    std::fs::File::open(path).ok()?.take(WINDOWS_SOUND_HEADER_BYTES).read_to_end(&mut head).ok()?;
+    Some(head)
+}
+
+/// Whether `bytes`, the start of a file, are a RIFF WAVE file whose `fmt ` chunk comes before its `data`, as `PlaySound`
+/// reads it. Each chunk is its id, its size and a body of that size padded to an even length.
+fn is_wave(bytes: &[u8]) -> bool {
+    let Some((header, mut rest)) = bytes.split_first_chunk::<RIFF_WAVE_HEADER_BYTES>() else { return false };
+    if !header.starts_with(b"RIFF") || !header.ends_with(b"WAVE") {
+        return false;
+    }
+    while let Some((id, after_id)) = rest.split_first_chunk::<RIFF_FIELD_BYTES>()
+        && let Some((size, body)) = after_id.split_first_chunk::<RIFF_FIELD_BYTES>()
+    {
+        let size = u32::from_le_bytes(*size);
+        match id {
+            b"fmt " => return size >= WAVE_FORMAT_MIN_BYTES,
+            b"data" => return false,
+            _ => rest = body.get(size.to::<usize>().saturating_add((size % 2).to::<usize>())..).unwrap_or_default(),
+        }
+    }
+    false
+}
+
+/// Whether `general.sound_file` names a file: a blank value is the system's sound.
+#[must_use]
+pub fn has_sound_file(file: &str) -> bool {
+    !file.trim().is_empty()
+}
+
+/// What a settings window shows for `general.sound_file`: the file's name, or `SOUND_DEFAULT_LABEL` when none is set.
+#[must_use]
+pub fn sound_file_label(file: &str) -> String {
+    if !has_sound_file(file) {
+        return SOUND_DEFAULT_LABEL.to_owned();
+    }
+    std::path::Path::new(file).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(file).to_owned()
+}
+
+/// What a settings window says when the chosen file did not play: that it is not there, or that it would not play, with
+/// `formats`, the files that play best on this system.
+#[must_use]
+pub fn sound_file_problem(file: &str, exists: bool, formats: &str) -> String {
+    let name = sound_file_label(file);
+    if exists {
+        format!("Файл «{name}» не удалось сыграть, звучит системный звук. {formats}")
+    } else {
+        format!("Файл «{name}» не найден, звучит системный звук.")
+    }
 }
 
 #[must_use]
@@ -1044,7 +1104,7 @@ mod tests {
 
     #[test]
     fn a_windows_sound_file_is_a_full_path_short_enough_to_a_file() {
-        let there = |path: &str| path.ends_with("there.wav");
+        let there = |path: &str| path.ends_with("there.wav").then(|| riff(*b"WAVE", &[(b"fmt ", &[0; 16]), (b"data", &[0; 4])]));
         for path in ["C:\\Звуки\\there.wav", "d:/sounds/there.wav", "\\\\server\\share\\there.wav"] {
             assert_eq!(windows_sound_file_problem(path, &there), None, "{path}");
         }
@@ -1062,6 +1122,77 @@ mod tests {
             windows_sound_file_problem(&longer, &there).unwrap(),
             "Путь к файлу длиннее 255 знаков, такой Windows не сыграет. Положите файл в папку с путём короче."
         );
+    }
+
+    /// A RIFF file of `form` with `chunks`, each padded to an even length.
+    fn riff(form: [u8; 4], chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut body = form.to_vec();
+        for (id, data) in chunks {
+            body.extend_from_slice(*id);
+            body.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+            body.extend_from_slice(data);
+            if data.len() % 2 == 1 {
+                body.push(0);
+            }
+        }
+        let mut file = b"RIFF".to_vec();
+        file.extend_from_slice(&u32::try_from(body.len()).unwrap().to_le_bytes());
+        file.extend_from_slice(&body);
+        file
+    }
+
+    #[test]
+    fn a_windows_sound_file_is_a_wave_with_its_format_before_its_data() {
+        let problem = |bytes: Vec<u8>| windows_sound_file_problem("C:\\a.wav", &move |_: &str| Some(bytes.clone()));
+        let refused = Some("Файл не в формате WAV: C:\\a.wav. Windows играет только файлы WAV.".to_owned());
+        let format = [0; 16];
+        assert_eq!(problem(riff(*b"WAVE", &[(b"fmt ", &format), (b"data", &[1, 2])])), None);
+        // Chunks before the format are passed over, an odd one with its pad byte; what comes after `fmt ` is not read.
+        assert_eq!(problem(riff(*b"WAVE", &[(b"JUNK", &[0; 3]), (b"bext", &[0; 8]), (b"fmt ", &[0; 18])])), None);
+        let mut cut = riff(*b"WAVE", &[(b"fmt ", &format)]);
+        cut.truncate(24);
+        assert_eq!(problem(cut), None);
+        for refused_file in [
+            // An MP3, a text with the name of a WAV, an empty file, a RIFF of another form, a format chunk too short to be one,
+            // data before any format, chunks that end before a format, a chunk head cut short, a size past the end.
+            b"ID3\x04\0\0\0\0\0\0".to_vec(),
+            b"not a sound at all".to_vec(),
+            Vec::new(),
+            riff(*b"AVI ", &[(b"fmt ", &format)]),
+            riff(*b"WAVE", &[(b"fmt ", &[0; 14])]),
+            riff(*b"WAVE", &[(b"data", &[1, 2]), (b"fmt ", &format)]),
+            riff(*b"WAVE", &[(b"LIST", &[0; 4])]),
+            [riff(*b"WAVE", &[]), b"fmt \x10\0".to_vec()].concat(),
+            [riff(*b"WAVE", &[]), b"LIST\xff\xff\xff\xff".to_vec()].concat(),
+        ] {
+            assert_eq!(problem(refused_file.clone()), refused, "{refused_file:?}");
+        }
+    }
+
+    #[test]
+    fn the_head_of_a_sound_file_is_read_from_the_disk() {
+        let folder = std::env::temp_dir().join(format!("ks-ui-sound-head-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let long = folder.join("long.wav");
+        std::fs::write(&long, vec![7u8; usize::try_from(WINDOWS_SOUND_HEADER_BYTES).unwrap() + 10]).unwrap();
+        assert_eq!(sound_file_head(long.to_str().unwrap()).unwrap().len(), usize::try_from(WINDOWS_SOUND_HEADER_BYTES).unwrap());
+        // No file, and a folder, have no head.
+        assert_eq!(sound_file_head(folder.join("gone.wav").to_str().unwrap()), None);
+        assert_eq!(sound_file_head(folder.to_str().unwrap()), None);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_sound_file_is_named_by_its_file_and_its_problem_says_what_plays() {
+        assert_eq!(sound_file_label(""), SOUND_DEFAULT_LABEL);
+        assert_eq!(sound_file_label("   "), SOUND_DEFAULT_LABEL);
+        assert_eq!(sound_file_label("/home/user/click.wav"), "click.wav");
+        // A name with spaces at its ends is a name like any other.
+        assert_eq!(sound_file_label("/home/user/click.wav "), "click.wav ");
+        assert_eq!(sound_file_label("/"), "/");
+        assert!(has_sound_file(" a ") && !has_sound_file(" \t"));
+        assert_eq!(sound_file_problem("/a/b.m4a", true, "Подойдут WAV."), "Файл «b.m4a» не удалось сыграть, звучит системный звук. Подойдут WAV.");
+        assert_eq!(sound_file_problem("/a/b.wav", false, "Подойдут WAV."), "Файл «b.wav» не найден, звучит системный звук.");
     }
 
     #[test]

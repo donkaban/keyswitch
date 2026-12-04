@@ -429,8 +429,9 @@ impl App {
         }
         if setting_bool(&self.settings, "general.sound", false) {
             let sound_file = self.settings.get(GENERAL_SOUND_FILE.path()).and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
-            // A file that does not play gives the system's sound; the settings window's «Проверить звук» says why.
-            let _played = crate::win32_controls::play_correction_sound(&sound_file);
+            // The sound's own thread plays it, so this never waits on the file. A file that does not play gives the system's
+            // sound; the settings window's «Проверить звук» says why.
+            crate::win32_controls::play_correction_sound(&sound_file, None);
         }
     }
 

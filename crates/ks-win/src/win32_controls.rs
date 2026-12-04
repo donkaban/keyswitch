@@ -10,11 +10,12 @@ use ks_cast::To as _;
 
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::Duration;
 
 use ks_ui::constants::CORRECTION_SOUND_LONGEST_SECONDS;
-use ks_ui::windows_ui_model::windows_sound_file_problem;
+use ks_ui::windows_ui_model::{sound_file_head, windows_sound_file_problem};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -705,45 +706,85 @@ pub fn pick_sound_file(owner: HWND, title: &str) -> Option<String> {
     pick_file(owner, title, "Звуковые файлы WAV\0*.wav\0Все файлы\0*.*\0")
 }
 
-/// Counts the correction sounds started, so that the time limit of one does not stop the next.
-static SOUND_NUMBER: AtomicU64 = AtomicU64::new(0);
+/// Hears, on the sound thread, why the chosen file did not play, in words for the user.
+pub type SoundReport = Box<dyn FnOnce(String) + Send>;
+
+/// A correction sound asked for: `general.sound_file` as stored, and who hears why it did not play.
+struct SoundRequest {
+    file: String,
+    report: Option<SoundReport>,
+}
+
+/// The correction sound's thread, started with the first sound; None when the system refused a thread.
+static SOUND_THREAD: OnceLock<Option<SyncSender<SoundRequest>>> = OnceLock::new();
 
 /// The correction sound: the WAV file at `sound_file` through `PlaySound`, or the system's alert sound when no file is
-/// set or the file cannot play. The file plays asynchronously and stops after `CORRECTION_SOUND_LONGEST_SECONDS`; a new
-/// sound stops the one before (`PlaySound` without `SND_NOSTOP`). Err says, in words for the user, why the file did not
-/// play.
-pub fn play_correction_sound(sound_file: &str) -> Result<(), String> {
-    let path = ks_text::pystr::strip(sound_file);
+/// set or the file cannot play. A thread of its own looks at the file and plays it, so a slow disk or a share out of
+/// reach never holds the window or the tray; a sound asked for while that thread is still busy with the one before is
+/// dropped. `report` hears why the file did not play.
+pub fn play_correction_sound(sound_file: &str, report: Option<SoundReport>) {
+    let thread = SOUND_THREAD.get_or_init(|| {
+        let (sender, inbox) = sync_channel::<SoundRequest>(1);
+        std::thread::Builder::new().name("ks-sound".to_owned()).spawn(move || play_sounds(&inbox)).ok().map(|_| sender)
+    });
+    if let Some(sender) = thread {
+        let _ = sender.try_send(SoundRequest { file: sound_file.to_owned(), report });
+    }
+}
+
+/// The sound thread. A file plays by itself (SND_ASYNC) while the thread waits for the next sound: the next one stops it
+/// (`PlaySound` without `SND_NOSTOP`), and so does the end of `CORRECTION_SOUND_LONGEST_SECONDS`. The time is counted
+/// for the sound that plays now alone, so it never cuts off a later one.
+fn play_sounds(inbox: &Receiver<SoundRequest>) {
+    let mut next = inbox.recv().ok();
+    while let Some(request) = next {
+        next = if play_sound(request) {
+            match inbox.recv_timeout(Duration::from_secs(CORRECTION_SOUND_LONGEST_SECONDS)) {
+                Ok(request) => Some(request),
+                Err(RecvTimeoutError::Timeout) => {
+                    stop_sound();
+                    inbox.recv().ok()
+                }
+                Err(RecvTimeoutError::Disconnected) => None,
+            }
+        } else {
+            inbox.recv().ok()
+        };
+    }
+}
+
+/// Starts the file of `request`, or rings the system's alert sound and tells `report` why the file did not play. Says
+/// whether the file plays.
+fn play_sound(request: SoundRequest) -> bool {
+    let path = ks_text::pystr::strip(&request.file);
     let problem = if path.is_empty() {
         None
-    } else if let Some(problem) = windows_sound_file_problem(path, &|path| std::path::Path::new(path).is_file()) {
+    } else if let Some(problem) = windows_sound_file_problem(path, &sound_file_head) {
         Some(problem)
     } else {
         let name = wide(path);
         // SAFETY: `name` is NUL-terminated and lives through the call; SND_ASYNC returns at once, and SND_NODEFAULT
         // keeps the default sound from standing in for a file that does not play.
         let played = unsafe { PlaySoundW(name.as_ptr(), null_mut(), SND_FILENAME | SND_ASYNC | SND_NODEFAULT) };
-        if played == 0 {
-            Some(format!("Windows не сыграла файл {path}. Она играет только файлы WAV."))
-        } else {
-            let number = SOUND_NUMBER.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(CORRECTION_SOUND_LONGEST_SECONDS));
-                if SOUND_NUMBER.load(Ordering::SeqCst) == number {
-                    // SAFETY: a null name stops the waveform sound playing now ("If this parameter is NULL, any
-                    // currently playing waveform sound is stopped").
-                    unsafe { PlaySoundW(null(), null_mut(), 0) };
-                }
-            });
-            return Ok(());
+        if played != 0 {
+            return true;
         }
+        Some(format!("Windows не сыграла файл {path}. Она играет только файлы WAV."))
     };
-    // SAFETY: a null name stops the file of the correction before, if it still plays; then the system's alert sound.
-    unsafe {
-        PlaySoundW(null(), null_mut(), 0);
-        windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(MB_OK);
+    stop_sound();
+    // SAFETY: plays the system alert sound.
+    unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(MB_OK) };
+    if let (Some(problem), Some(report)) = (problem, request.report) {
+        report(problem);
     }
-    problem.map_or(Ok(()), Err)
+    false
+}
+
+/// Stops the file that plays, if any.
+fn stop_sound() {
+    // SAFETY: a null name stops the waveform sound playing now ("If this parameter is NULL, any currently playing
+    // waveform sound is stopped").
+    unsafe { PlaySoundW(null(), null_mut(), 0) };
 }
 
 /// Puts text on the clipboard as Unicode text; false when the clipboard is held by another program.

@@ -87,10 +87,14 @@ pub const GTK_GL_OFF_BEFORE_SWITCH: (&str, &str) = ("GDK_DEBUG", "gl-disable");
 pub const GTK_RENDERER_VARIABLE: &str = "GSK_RENDERER";
 pub const GTK_RENDERER_WITHOUT_GL: &str = "cairo";
 
-/// The correction sound (`sound`). What the settings window shows for an empty `general.sound_file`.
-pub const SOUND_DEFAULT_LABEL: &str = "Системный звук";
+/// The correction sound (`sound`). What the settings window adds when a chosen file did not play: the formats the players
+/// and libcanberra read best (libcanberra reads WAV and Ogg Vorbis alone).
+pub const SOUND_FILE_FORMATS: &str = "Надёжнее всего файлы WAV и OGG.";
 /// How often the sound thread looks whether a player has finished, and whether a new sound or the end has come.
 pub const SOUND_POLL_MS: u64 = 20;
+/// How long closing the program waits for the sound thread to stop what plays. It notices within `SOUND_POLL_MS`; a thread
+/// held inside libcanberra (its PulseAudio driver waits for the sound server) is left behind, and the program ends without it.
+pub const SOUND_CLOSE_WAIT_SECONDS: f64 = 0.5;
 /// The event of the user's sound theme played when no file is set (the freedesktop.org sound naming specification).
 pub const SOUND_THEME_EVENT: &str = "bell";
 /// Files of the common sound themes, tried when the theme's event does not play.
@@ -124,7 +128,9 @@ pub const WAV_FMT_CHUNK_BYTES: u32 = 16;
 pub const WAV_FORMAT_PCM: u16 = 1;
 pub const WAV_CHANNELS: u16 = 1;
 pub const WAV_BITS_PER_SAMPLE: u16 = 16;
-pub const BITS_PER_BYTE: u16 = 8;
+/// The one count of bits in a byte of this crate: for the samples of the chime, and for the key bitmaps of evdev
+/// (`wayland_native`).
+pub const BITS_PER_BYTE: usize = 8;
 /// libcanberra, opened when the first sound needs it: its library, the id of every sound the program plays through it
 /// (to ask whether it still plays and to stop it), and the properties of a sound (`canberra.h`).
 pub const CANBERRA_LIBRARY: &str = "libcanberra.so.0";
