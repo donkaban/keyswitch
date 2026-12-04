@@ -14,7 +14,7 @@ use ks_config::snippets::SnippetStore;
 use ks_engine::constants::{SNIPPET_PLAN_MODE, TYPO_PLAN_MODE};
 use ks_engine::engine::{CorrectionPlan, EngineCore, FieldWait, KeySwitchEngine, PlanRef, WaitingContextWord};
 use ks_engine::engine_loader::{Build, DeferredEngine, Post};
-use ks_replay::harness::{Bundle, CaretReader, KEYS, PAUSE_KEYCODE, Session};
+use ks_replay::harness::{Bundle, CaretReader, KEYS, PAUSE_KEYCODE, PhysicalKey, Session, key_for_group};
 
 fn fixed_clock() -> LocalTime {
     LocalTime { year: 2026, month: 12, day: 2, hour: 14, minute: 35, second: 9, millisecond: 0 }
@@ -24,6 +24,11 @@ fn fixed_clock() -> LocalTime {
 /// layout's character of the key.
 fn key(session: &Session, character: char) -> KeyEvent {
     let key = KEYS.iter().find(|key| key.characters.contains(&character)).unwrap_or_else(|| panic!("no key types {character:?}"));
+    press_key(session, key, character)
+}
+
+/// `key` pressed in the layout the window is in, named by `character`.
+fn press_key(session: &Session, key: &PhysicalKey, character: char) -> KeyEvent {
     let group = session.backend.group();
     let shown = key.characters[usize::try_from(group).expect("a layout")];
     KeyEvent {
@@ -43,6 +48,16 @@ fn key(session: &Session, character: char) -> KeyEvent {
 fn strike(session: &mut Session, text: &str) {
     for character in text.chars() {
         let event = key(session, character);
+        session.tap(event);
+    }
+}
+
+/// Each character typed by the key that shows it in the layout the window is in.
+fn write(session: &mut Session, text: &str) {
+    for character in text.chars() {
+        let group = usize::try_from(session.backend.group()).expect("a layout");
+        let key = key_for_group(group, character).unwrap_or_else(|| panic!("no key shows {character:?}"));
+        let event = press_key(session, key, character);
         session.tap(event);
     }
 }
@@ -192,6 +207,53 @@ fn an_abbreviation_is_found_as_written_and_never_inside_a_word() {
     strike(&mut clicked, "addr ");
     assert_eq!(shown(&clicked), "ipaddr addr Москва ", "after a space typed it is known");
     bundle.give_back(clicked);
+    bundle.clean();
+}
+
+#[test]
+fn an_abbreviation_of_letters_is_no_part_of_a_compound_word() {
+    let mut bundle = Bundle::load(None);
+    let typed = "ip_addr my-addr x.addr a@addr a/addr a\\addr a:addr ";
+    let snippets = store(&[("addr", "Москва")]);
+    let mut session = field(&mut bundle, &snippets, 0);
+    write(&mut session, typed);
+    assert_eq!(shown(&session), typed, "a sign that joins words before it");
+    write(&mut session, "(addr [addr \"addr ");
+    assert_eq!(shown(&session), format!("{typed}(Москва [Москва \"Москва "), "an opening bracket or quote before it");
+    bundle.give_back(session);
+
+    // After a click the field says what stands before it.
+    let mut clicked = field(&mut bundle, &snippets, 0);
+    clicked.backend.set_text("ip_".chars().collect());
+    clicked.backend.set_caret(3);
+    clicked.pointer();
+    strike(&mut clicked, "addr ");
+    assert_eq!(shown(&clicked), "ip_addr ");
+    bundle.give_back(clicked);
+    bundle.clean();
+}
+
+#[test]
+fn an_abbreviation_of_letters_is_found_only_as_it_stands_on_screen() {
+    let mut bundle = Bundle::load(None);
+    // `yt`, `vs` and `np` are the keys of «не», «мы» and «тз»: Russian words, no abbreviations. The text is the one
+    // typed without them; what the engine makes of «тз» there is its own decision.
+    let mut plain = bundle.session("editor", 1, Vec::new());
+    write(&mut plain, "мы не знаем тз ");
+    let without = shown(&plain);
+    bundle.give_back(plain);
+    let latin = store(&[("yt", "YouTube"), ("vs", "versus"), ("np", "no problem")]);
+    let mut russian = field(&mut bundle, &latin, 1);
+    write(&mut russian, "мы не знаем тз ");
+    assert_eq!(shown(&russian), without);
+    assert!(without.starts_with("мы не знаем "), "{without}");
+    bundle.give_back(russian);
+    // `рф` and `мб` are the keys of `ha` and `v,`.
+    let cyrillic = store(&[("рф", "Российская Федерация"), ("мб", "может быть")]);
+    let mut english = field(&mut bundle, &cyrillic, 0);
+    write(&mut english, "ha ha, ok v, ");
+    assert_eq!(shown(&english), "ha ha, ok v, ");
+    bundle.give_back(english);
     bundle.clean();
 }
 

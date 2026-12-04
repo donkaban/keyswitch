@@ -292,7 +292,8 @@ impl X11Clipboard {
         }
     }
 
-    /// Takes the clipboard as of the server's time now, to answer with `items`; whether the server gave it.
+    /// Takes the clipboard as of the server's time now, to answer with `items`; whether it was taken. Not when another
+    /// program took it from this connection while the server's time was on its way: what it holds then is the user's.
     fn take(&mut self, items: Vec<(u32, PropertyValue)>, deadline: Instant) -> Result<bool, String> {
         self.link.stamp().map_err(unavailable)?;
         let time = loop {
@@ -303,7 +304,7 @@ impl X11Clipboard {
                 break time;
             }
         };
-        if !self.link.own(time).map_err(unavailable)? {
+        if self.lost || !self.link.own(time).map_err(unavailable)? {
             return Ok(false);
         }
         self.serving = Some(items);

@@ -29,7 +29,7 @@ use ks_ui::hints::{HintView, Place};
 use ks_ui::windows_ui_model::{
     BOTH_SHIFTS_TOGGLE_TITLE, DOUBLE_TAP_CONVERTS_TITLE, EARLY_SWITCH_TITLE, HINTS_SETTING_DESCRIPTION, HINTS_SETTING_TITLE,
     REMEMBER_RETYPED_DESCRIPTION, REMEMBER_RETYPED_TITLE, snippet_template_hint, both_shifts_toggle_subtitle, double_tap_converts_description,
-    hotkey_problem_text, settings_window_title, snippet_count_text, snippet_preview, snippet_settings, sound_file_label,
+    hotkey_problem_text, settings_window_title, snippet_count_text, snippet_preview, snippet_settings, sound_file_label, SnippetEditor,
 };
 use ks_context::typo_correction::{
     CORRECT_TYPOS_ENGLISH_DESCRIPTION, CORRECT_TYPOS_ENGLISH_TITLE, CORRECT_TYPOS_TITLE, correct_typos_description,
@@ -337,6 +337,7 @@ struct Live {
     snippets_status: adw::ActionRow,
     snippet_trigger: gtk::Entry,
     snippet_replacement: gtk::TextView,
+    snippet_status: gtk::Label,
     apps_group: adw::PreferencesGroup,
     active_app_row: adw::ActionRow,
     manual_entry: gtk::Entry,
@@ -354,8 +355,8 @@ pub struct MainWindow {
     save_sources: Rc<RefCell<HashMap<String, glib::SourceId>>>,
     rule_rows: RefCell<Vec<adw::ActionRow>>,
     snippet_rows: RefCell<Vec<adw::ActionRow>>,
-    /// The abbreviation the editor holds, as it was when it was picked from the list: saving renames it in place.
-    snippet_edited: RefCell<Option<String>>,
+    /// What the editor of abbreviations works on: one picked from the list, which saving changes in place, or a new one.
+    snippet_editor: RefCell<SnippetEditor>,
     application_rows: RefCell<Vec<adw::ActionRow>>,
     model_rows: RefCell<Vec<adw::ActionRow>>,
     catalog: RefCell<Option<Rc<Vec<ApplicationChoice>>>>,
@@ -472,6 +473,7 @@ impl MainWindow {
             snippets_status: automation.snippets_status,
             snippet_trigger: automation.snippet_trigger,
             snippet_replacement: automation.snippet_replacement,
+            snippet_status: automation.snippet_status,
             apps_group: exceptions.group,
             active_app_row: exceptions.active_app_row,
             manual_entry: exceptions.manual_entry,
@@ -488,7 +490,7 @@ impl MainWindow {
             save_sources,
             rule_rows: RefCell::new(Vec::new()),
             snippet_rows: RefCell::new(Vec::new()),
-            snippet_edited: RefCell::new(None),
+            snippet_editor: RefCell::new(SnippetEditor::default()),
             application_rows: RefCell::new(Vec::new()),
             model_rows: RefCell::new(Vec::new()),
             catalog: RefCell::new(None),
@@ -792,11 +794,8 @@ impl MainWindow {
         let mut rows = Vec::new();
         let snippets = self.services.engine.snippets.list();
         // An abbreviation removed while the editor held it is gone: what the editor saves next is a new one.
-        let mut edited = self.snippet_edited.borrow_mut();
-        if edited.as_ref().is_some_and(|edited| !snippets.iter().any(|snippet| snippet.trigger == *edited)) {
-            *edited = None;
-        }
-        drop(edited);
+        self.snippet_editor.borrow_mut().list_changed(&snippets);
+        self.show_snippet_editor();
         for snippet in snippets {
             let row = action_row(&snippet.trigger, &snippet_preview(&snippet.replacement));
             row.set_use_markup(false);
@@ -823,21 +822,36 @@ impl MainWindow {
 
     /// Puts an abbreviation of the list in the editor; saving it then changes that one, under a new name too.
     pub fn edit_snippet(&self, trigger: &str, replacement: &str) {
-        *self.snippet_edited.borrow_mut() = Some(trigger.to_owned());
+        self.snippet_editor.borrow_mut().edit(trigger);
         self.live.snippet_trigger.set_text(trigger);
         self.live.snippet_replacement.buffer().set_text(replacement);
+        self.show_snippet_editor();
+    }
+
+    /// «Новое»: the fields emptied, and what is saved next is added to the list.
+    pub fn new_snippet_in_editor(&self) {
+        self.snippet_editor.borrow_mut().start_new();
+        self.live.snippet_trigger.set_text("");
+        self.live.snippet_replacement.buffer().set_text("");
+        self.show_snippet_editor();
+    }
+
+    /// Says above the editor what saving does.
+    fn show_snippet_editor(&self) {
+        let status = self.snippet_editor.borrow().status();
+        self.live.snippet_status.set_label(&status);
     }
 
     /// Saves what the editor holds: the abbreviation picked from the list, renamed in place and on or off as it was, or a
-    /// new one.
+    /// new one. One written as another of the list is refused, and the window says so.
     pub fn save_snippet_from_editor(&self) {
         let trigger = self.live.snippet_trigger.text();
         let buffer = self.live.snippet_replacement.buffer();
         let replacement = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-        let edited = self.snippet_edited.borrow().clone();
+        let edited = self.snippet_editor.borrow().editing().map(str::to_owned);
         match self.services.engine.snippets.save(edited.as_deref(), trigger.as_str(), replacement.as_str()) {
             Ok(_) => {
-                *self.snippet_edited.borrow_mut() = None;
+                self.snippet_editor.borrow_mut().start_new();
                 self.live.snippet_trigger.set_text("");
                 buffer.set_text("");
                 self.refresh_snippets();
@@ -1216,6 +1230,7 @@ struct Automation {
     snippets_status: adw::ActionRow,
     snippet_trigger: gtk::Entry,
     snippet_replacement: gtk::TextView,
+    snippet_status: gtk::Label,
 }
 
 struct Languages {
@@ -1604,6 +1619,10 @@ impl Builder<'_> {
             .margin_start(TEXT_EDITOR_PADDING_PIXELS)
             .margin_end(TEXT_EDITOR_PADDING_PIXELS)
             .build();
+        // What saving does: changes the abbreviation picked from the list, or adds a new one.
+        let snippet_status = gtk::Label::builder().label(SnippetEditor::default().status()).xalign(0.0).wrap(true).build();
+        styled(&snippet_status, "muted");
+        editor_box.append(&snippet_status);
         let top_row = gtk::Box::new(gtk::Orientation::Horizontal, GTK_COMPACT_SPACING_PIXELS);
         let snippet_trigger = gtk::Entry::builder()
             .placeholder_text("Сокращение, например ;sig или /date")
@@ -1612,8 +1631,11 @@ impl Builder<'_> {
         let save_snippet = button("Сохранить");
         save_snippet.add_css_class("suggested-action");
         save_snippet.connect_clicked(|_| gtk_app::with_window(MainWindow::save_snippet_from_editor));
+        let new_snippet = button("Новое");
+        new_snippet.connect_clicked(|_| gtk_app::with_window(MainWindow::new_snippet_in_editor));
         top_row.append(&snippet_trigger);
         top_row.append(&save_snippet);
+        top_row.append(&new_snippet);
         editor_box.append(&top_row);
         let snippet_replacement = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).build();
         let scroll = gtk::ScrolledWindow::builder()
@@ -1660,6 +1682,7 @@ impl Builder<'_> {
             snippets_status,
             snippet_trigger,
             snippet_replacement,
+            snippet_status,
         }
     }
 

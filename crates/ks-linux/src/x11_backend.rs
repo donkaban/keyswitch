@@ -22,6 +22,7 @@ use ks_backend::selected_text::{RefusalReason, SelectedText, SelectionError, Sel
 use ks_backend::{BackendError, BackendProbe, FocusInfo, InputBackend, Injection, KeyEvent, KeyFilter, KeyListener, ScreenAnchor, TextExpansion};
 use ks_config::logsetup;
 use ks_config::selection_commands::{KeyChoice, caret_steps, typing_runs};
+use ks_engine::engine::MODIFIER_KEYS;
 use ks_text::pystr;
 use ks_text::russian_text::{SECONDS, quantity};
 
@@ -31,11 +32,11 @@ use crate::constants::{
     KEYBOARD_LISTENER_STOP_TIMEOUT_SECONDS, LEFT_KEYSYM, MAX_TRACKED_FOCUS_WINDOWS, MAX_WINDOW_ANCESTOR_DEPTH, MAX_XKB_GROUPS,
     MIN_INJECTION_DEADLINE_SECONDS, SHIFT_L_KEYSYM, TERMINAL_APPLICATION_NAMES, TERMINAL_APPLICATION_PARTS, TEXT_EXPANSION_LATE_KEYS_DELAY_SECONDS,
     TEXT_EXPANSION_PASTE_SETTLE_SECONDS, V_KEYSYM, X11_BUTTON_PRESS, X11_KEY_PRESS, X11_KEY_RELEASE, X11_MAX_KEYCODE, X11_MIN_KEYCODE,
-    X11_WHEEL_BUTTONS, XKB_GROUP_STATE_MASK, XKB_GROUP_STATE_SHIFT, XRECORD_EVENT_SIZE_BYTES, XRECORD_EVENT_TYPE_MASK, XRECORD_FROM_SERVER,
+    X11_KEYS_TYPED_MEANWHILE, X11_WHEEL_BUTTONS, XKB_GROUP_STATE_MASK, XKB_GROUP_STATE_SHIFT, XRECORD_EVENT_SIZE_BYTES, XRECORD_EVENT_TYPE_MASK, XRECORD_FROM_SERVER,
     XRECORD_START_OF_DATA,
 };
 use crate::keysym_table::keysym_to_utf32;
-use crate::x11_clipboard::{SelectionConnector, X11Clipboard};
+use crate::x11_clipboard::{SavedClipboard, SelectionConnector, X11Clipboard};
 
 const LOGGER: &str = "keyswitch.x11_backend";
 
@@ -65,6 +66,8 @@ struct AroundText {
     erase: Vec<(bool, u8)>,
     boundary: Vec<(bool, u8)>,
     late: Vec<(bool, u8)>,
+    /// The X server's time of the newest key the expansion knows: the last key typed after the boundary, or the boundary.
+    known: Option<u32>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -222,6 +225,9 @@ struct Shared {
     desktop: Mutex<Option<Arc<dyn DesktopLayouts>>>,
     /// When the backend last sent keys.
     last_keys: Mutex<Option<Instant>>,
+    /// When the user last pressed a key, a modifier aside, or a mouse button, on the X server's clock (`decode_event`): an
+    /// expansion checks it against the newest key it knows before it erases anything (`typed_after`).
+    last_typed: Mutex<Option<u32>>,
     /// Opens a connection for the clipboard (`x11_clipboard`), one for each reading and each paste.
     clipboard: Mutex<Option<SelectionConnector>>,
 }
@@ -258,6 +264,7 @@ impl X11Backend {
                 selection_source: Mutex::new(None),
                 desktop: Mutex::new(None),
                 last_keys: Mutex::new(None),
+                last_typed: Mutex::new(None),
                 clipboard: Mutex::new(None),
             }),
         }
@@ -457,12 +464,17 @@ impl Shared {
     fn decode_event(&self, api: &dyn X11Api, payload: &[u8]) -> Option<KeyEvent> {
         let event_type = payload[0] & XRECORD_EVENT_TYPE_MASK;
         let keycode = payload[1];
-        let timestamp = i64::from(u32::from_ne_bytes([payload[4], payload[5], payload[6], payload[7]]));
+        let time = u32::from_ne_bytes([payload[4], payload[5], payload[6], payload[7]]);
+        let timestamp = i64::from(time);
         let state = u16::from_ne_bytes([payload[28], payload[29]]);
         if event_type == X11_BUTTON_PRESS {
             // For a button event the detail byte is the button. The wheel moves the view, not the caret: it is reported
             // only as a turn, which ends a lone press of the layout switch key (Ctrl+wheel zooms).
-            return Some(if X11_WHEEL_BUTTONS.contains(&keycode) {
+            let wheel = X11_WHEEL_BUTTONS.contains(&keycode);
+            if !wheel {
+                *lock(&self.last_typed) = Some(time);
+            }
+            return Some(if wheel {
                 KeyEvent::wheel(timestamp)
             } else {
                 KeyEvent {
@@ -493,6 +505,9 @@ impl Shared {
             "\t".clone_into(&mut character);
         }
         let synthetic = self.consume_expected(pressed, keycode);
+        if pressed && !synthetic && !MODIFIER_KEYS.contains(&key_name.as_str()) {
+            *lock(&self.last_typed) = Some(time);
+        }
         // The window that has the keyboard as this key is read. The server gave the key to its window before it told of
         // it here, so the engine takes the key for one of this window, or leaves its word alone when another has come
         // to the front since. Asked for a key the user pressed: a release types nothing, and KeySwitch's own keys are not
@@ -802,6 +817,14 @@ impl Shared {
         lock(&self.expected).queue.clear();
     }
 
+    /// Whether the user pressed a key or a mouse button after the newest key an expansion knows (`AroundText::known`).
+    /// X11 holds no key back: such a key is in the window already, and the Backspaces would erase it instead of the
+    /// abbreviation. The server's clock wraps, so a time is newer by a difference that is positive as a signed number.
+    fn typed_after(&self, known: Option<u32>) -> bool {
+        let last = *lock(&self.last_typed);
+        last.zip(known).is_some_and(|(last, known)| last.wrapping_sub(known).bits::<i32>() > 0)
+    }
+
     fn inject_correction(&self, injection: Injection<'_>) -> Result<i32, X11Error> {
         let Some(api) = self.api() else { return Err(failed("X11 backend не запущен")) };
         let Injection { strokes, target_group, boundary, source_group, late, trailing, kept_tail, erased, .. } = injection;
@@ -960,7 +983,8 @@ impl Shared {
         };
         // The boundary and the keys after it are typed again as the user typed them, in the group the window has.
         let shifted = |stroke: &KeyEvent| stroke.shift() ^ (pystr::isalpha(stroke.character_for(original_group)) && stroke.caps_lock() != caps_lock);
-        let mut around = AroundText { erase: Vec::new(), boundary: Vec::new(), late: Vec::new() };
+        let known = late.last().or(boundary).map(|stroke| stroke.timestamp.low::<u32>());
+        let mut around = AroundText { erase: Vec::new(), boundary: Vec::new(), late: Vec::new(), known };
         for _ in 0..erase + usize::from(boundary.is_some()) + late.len() {
             tap(&mut around.erase, backspace_keycode, false);
         }
@@ -1004,6 +1028,9 @@ impl Shared {
     fn type_expansion(&self, api: &dyn X11Api, runs: &[(i32, Vec<(bool, u8)>)], around: &AroundText, original_group: i32) -> Result<i32, X11Error> {
         let typed: Vec<(bool, u8)> = runs.iter().flat_map(|(_, events)| events.iter().copied()).collect();
         let _inject_inner = lock(&self.inject_lock);
+        if self.typed_after(around.known) {
+            return Err(refused(X11_KEYS_TYPED_MEANWHILE));
+        }
         self.expect(&[&around.erase, &typed, &around.boundary]);
         api.grab_control(true);
         let mut group = original_group;
@@ -1039,7 +1066,8 @@ impl Shared {
     /// typed after the abbreviation follow once the window asked for the text (`TEXT_EXPANSION_LATE_KEYS_DELAY_SECONDS`).
     /// The clipboard gets back what it held once the window had the time to read the text
     /// (`TEXT_EXPANSION_PASTE_SETTLE_SECONDS`), unless another program took it meanwhile: what it holds then is the user's.
-    /// One not given back is no failure of the text, which went in: the log says so.
+    /// One not given back is no failure of the text, which went in: the log says so. A key the user pressed while the
+    /// clipboard was put aside is in the window already: then nothing is erased (`typed_after`).
     fn paste_expansion(&self, api: &dyn X11Api, text: &str, boundary: Option<&KeyEvent>, around: &AroundText) -> Result<i32, X11Error> {
         let control_keycode = api.keycode_for_keysym(CONTROL_L_KEYSYM);
         let v_keycode = api.keycode_for_keysym(V_KEYSYM);
@@ -1054,6 +1082,11 @@ impl Shared {
         clipboard.lend(&pasted, deadline).map_err(refused)?;
         let shortcut = [(true, control_keycode), (true, v_keycode), (false, v_keycode), (false, control_keycode)];
         let _inject_inner = lock(&self.inject_lock);
+        // Putting the clipboard aside may take a second, while its owner answers.
+        if self.typed_after(around.known) {
+            Self::give_back_clipboard(clipboard, saved, answer_time);
+            return Err(refused(X11_KEYS_TYPED_MEANWHILE));
+        }
         self.expect(&[&around.erase, &shortcut]);
         api.grab_control(true);
         let mut outcome = self.fake(api, &around.erase);
@@ -1080,12 +1113,17 @@ impl Shared {
         if pasted_out {
             Self::serve_clipboard(&mut clipboard, settled, None);
         }
+        Self::give_back_clipboard(clipboard, saved, answer_time);
+        outcome.map(|()| 0)
+    }
+
+    /// What the clipboard held put back (`X11Clipboard::give_back`); one that cannot be is for the log.
+    fn give_back_clipboard(clipboard: X11Clipboard, saved: Option<SavedClipboard>, answer_time: Duration) {
         match clipboard.give_back(saved, Instant::now() + answer_time) {
             Ok(Some(kept)) => kept.keep(),
             Ok(None) => {}
             Err(error) => logsetup::error(LOGGER, &format!("Буфер обмена не удалось вернуть: {error}")),
         }
-        outcome.map(|()| 0)
     }
 
     /// The boundary and the keys after it typed again after the text, and after a failure once the abbreviation was

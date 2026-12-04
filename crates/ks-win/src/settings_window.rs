@@ -58,7 +58,7 @@ use crate::win32_controls::{self as w32, Brushes, Fonts, MessageKind, Themed, sc
 use crate::windows_backend::key_name_exists;
 use crate::windows_native::wide;
 use crate::windows_system::{WindowsApplicationCatalog, open_directory};
-use crate::windows_ui_model::{hotkey_problem_text, is_hotkey_setting, settings_window_title, PROMPT_BORDER, UpdateController, SettingSpec, ControlKind, UpdateView, dark_from_apps_use_light_theme, update_view, PAGE_NAMES, UpdateSnapshot, py_str, truthy, Palette, palette, dark_theme, stepped_text, choice_value, parse_number, control_text, status_line, string_list, sorted_casefold, with_application, capture_hint_text, catalog_label, with_word, without, history_row, learning_count_text, rule_row, log_state_text, DiagnosticsInput, diagnostics_text, RESET_BUTTON_LABEL, RESET_BUTTON_HINT, autocorrection_settings, trigger_settings, application_settings, manual_switch_settings, hotkey_settings, windows_system_settings, windows_sound_file_problem, sound_file_head, update_settings, diagnostic_settings, rule_settings, locations_text, snippet_template_hint, snippet_count_text, snippet_row, snippet_settings};
+use crate::windows_ui_model::{hotkey_problem_text, is_hotkey_setting, settings_window_title, PROMPT_BORDER, UpdateController, SettingSpec, ControlKind, UpdateView, dark_from_apps_use_light_theme, update_view, PAGE_NAMES, UpdateSnapshot, py_str, truthy, Palette, palette, dark_theme, stepped_text, choice_value, parse_number, control_text, status_line, string_list, sorted_casefold, with_application, capture_hint_text, catalog_label, with_word, without, history_row, learning_count_text, rule_row, log_state_text, DiagnosticsInput, diagnostics_text, RESET_BUTTON_LABEL, RESET_BUTTON_HINT, autocorrection_settings, trigger_settings, application_settings, manual_switch_settings, hotkey_settings, windows_system_settings, windows_sound_file_problem, sound_file_head, update_settings, diagnostic_settings, rule_settings, locations_text, snippet_template_hint, snippet_count_text, snippet_row, snippet_settings, SnippetEditor};
 
 const LOGGER: &str = "keyswitch.desktop_ui";
 const ID_BASE: usize = 1000;
@@ -125,6 +125,7 @@ enum Button {
     DeleteRules,
     ClearRules,
     SaveSnippet,
+    NewSnippet,
     DeleteSnippets,
     ClearSnippets,
     ResetSettings,
@@ -235,6 +236,7 @@ struct Controls {
     snippets_text: HWND,
     snippet_trigger: HWND,
     snippet_replacement: HWND,
+    snippet_status: HWND,
     update_version: HWND,
     update_status: HWND,
     update_progress: HWND,
@@ -262,9 +264,9 @@ struct State {
     catalog: Vec<(String, String)>,
     rules: Vec<ks_config::learning::LearnedRule>,
     snippets: Vec<ks_config::snippets::Snippet>,
-    /// The abbreviation whose text the fields show for a change (double click on its row): saved, it is renamed in place
-    /// rather than kept beside a new one.
-    editing_snippet: Option<String>,
+    /// What the fields of abbreviations work on: the one whose row was double-clicked, which saving changes in place, or a
+    /// new one.
+    snippet_editor: SnippetEditor,
     snapshot: EngineSnapshot,
 }
 
@@ -381,7 +383,7 @@ pub fn create(services: Services) -> Option<HWND> {
         catalog: Vec::new(),
         rules: Vec::new(),
         snippets: Vec::new(),
-        editing_snippet: None,
+        snippet_editor: SnippetEditor::default(),
         snapshot,
     };
     let instance = Rc::new(Ui {
@@ -1303,6 +1305,7 @@ impl Ui {
                 }
             }
             Button::SaveSnippet => self.save_snippet(),
+            Button::NewSnippet => self.new_snippet(),
             Button::DeleteSnippets => {
                 let failed = self.selected_snippets().iter().find_map(|snippet| self.services.engine.snippets.remove(&snippet.trigger).err());
                 self.refresh_snippets();
@@ -1798,7 +1801,36 @@ impl Ui {
             let rows: Vec<Vec<String>> = snippets.iter().map(|snippet| snippet_row(snippet).to_vec()).collect();
             w32::list_view_set_rows(list, &rows);
         }
-        self.state.borrow_mut().snippets = snippets;
+        {
+            let mut state = self.state.borrow_mut();
+            // An abbreviation removed while the fields held it is gone: what is saved next is a new one.
+            state.snippet_editor.list_changed(&snippets);
+            state.snippets = snippets;
+        }
+        self.show_snippet_editor();
+    }
+
+    /// Says above the fields what saving does.
+    fn show_snippet_editor(&self) {
+        let status = self.controls.borrow().snippet_status;
+        if !status.is_null() {
+            w32::set_text(status, &self.state.borrow().snippet_editor.status());
+        }
+    }
+
+    /// «Новое»: the fields emptied, and what is saved next is added to the list.
+    fn new_snippet(&self) {
+        let (trigger, replacement) = {
+            let controls = self.controls.borrow();
+            (controls.snippet_trigger, controls.snippet_replacement)
+        };
+        for field in [trigger, replacement] {
+            if !field.is_null() {
+                w32::set_text(field, "");
+            }
+        }
+        self.state.borrow_mut().snippet_editor.start_new();
+        self.show_snippet_editor();
     }
 
     fn selected_snippets(&self) -> Vec<ks_config::snippets::Snippet> {
@@ -1821,7 +1853,8 @@ impl Ui {
         if !replacement.is_null() {
             w32::set_text(replacement, &snippet.replacement.replace('\n', "\r\n"));
         }
-        self.state.borrow_mut().editing_snippet = Some(snippet.trigger);
+        self.state.borrow_mut().snippet_editor.edit(&snippet.trigger);
+        self.show_snippet_editor();
     }
 
     fn save_snippet(&self) {
@@ -1831,12 +1864,12 @@ impl Ui {
         };
         let trigger = w32::text_of(trigger_hwnd);
         let replacement = w32::text_of(replacement_hwnd);
-        let editing = self.state.borrow().editing_snippet.clone();
+        let editing = self.state.borrow().snippet_editor.editing().map(str::to_owned);
         match self.services.engine.snippets.save(editing.as_deref(), &trigger, &replacement) {
             Ok(_) => {
                 w32::set_text(trigger_hwnd, "");
                 w32::set_text(replacement_hwnd, "");
-                self.state.borrow_mut().editing_snippet = None;
+                self.state.borrow_mut().snippet_editor.start_new();
                 self.refresh_snippets();
             }
             Err(error) => {
@@ -2611,9 +2644,12 @@ impl Builder<'_> {
         let (snippets_count_node, snippets_count) = self.dynamic_label(&snippet_count_text(self.ui.services.engine.snippets.count()), LabelStyle::Normal, 0);
         let snippet_columns = [("Сокращение", 160), ("Текст подстановки", 400)];
         let (snippets_list_node, snippets_list) = self.list_view(&snippet_columns, 5, GROUP_GAP_PIXELS, false);
+        // What saving does: changes the abbreviation double-clicked in the list, or adds a new one.
+        let (snippet_status_node, snippet_status) = self.dynamic_label(&SnippetEditor::default().status(), LabelStyle::Muted, GROUP_GAP_PIXELS);
         let (trigger_cell, snippet_trigger) = self.edit_cell(0);
         let (save_snippet_cell, _) = self.button_cell("Сохранить", Button::SaveSnippet, gap);
-        let trigger_row = flow_row(vec![trigger_cell, save_snippet_cell], self.px(GROUP_GAP_PIXELS));
+        let (new_snippet_cell, _) = self.button_cell("Новое", Button::NewSnippet, gap);
+        let trigger_row = flow_row(vec![trigger_cell, save_snippet_cell, new_snippet_cell], self.px(STANDARD_GAP_PIXELS));
         let snippet_replacement = w32::create_window(
             "EDIT",
             "",
@@ -2632,7 +2668,7 @@ impl Builder<'_> {
         let (clear_snippets, _) = self.button_cell("Удалить все", Button::ClearSnippets, gap);
         let snippet_actions = flow_row(vec![del_snippet, clear_snippets, self.spacer()], self.px(STANDARD_GAP_PIXELS));
         let mut snippet_rows: Vec<Node> = snippet_settings(true, true).iter().map(|spec| self.setting(spec)).collect();
-        snippet_rows.extend([snippets_count_node, snippets_list_node, trigger_row, replacement_node, snippet_hint, snippet_actions]);
+        snippet_rows.extend([snippets_count_node, snippets_list_node, snippet_status_node, trigger_row, replacement_node, snippet_hint, snippet_actions]);
         let snippets_section = self.section("Сокращения (расширитель текста)", snippet_rows);
         let reset_note = self.label("Вернуть все параметры по умолчанию. История и правила переключения сохранятся.", LabelStyle::Normal, 0, 0);
         let (reset, _) = self.button_cell("Сбросить настройки", Button::ResetSettings, 0);
@@ -2659,6 +2695,7 @@ impl Builder<'_> {
             controls.snippets_text = snippets_count;
             controls.snippet_trigger = snippet_trigger;
             controls.snippet_replacement = snippet_replacement;
+            controls.snippet_status = snippet_status;
             controls.log_state = log_state;
         }
         vec![learning, snippets_section, settings, diagnostics, locations]

@@ -10,7 +10,7 @@ use super::*;
 use crate::constants::{SNIPPET_PLAN_MODE, UNSCORED_CORRECTION_CONFIDENCE};
 use super::types::is_action_boundary_key;
 use ks_config::constants::{GENERAL_SNIPPETS, SNIPPET_MAX_CHARACTERS, SNIPPET_TRIGGER_MAX_CHARACTERS};
-use ks_config::snippets::{TriggerMatch, render_snippet, uses_clipboard};
+use ks_config::snippets::{TriggerMatch, render_snippet, starts_a_word, uses_clipboard};
 use ks_context::context_policy::DecideOptions as PolicyOptions;
 
 /// The one character a key typed, if it typed one.
@@ -31,8 +31,9 @@ fn shown(keys: &[Stroke]) -> String {
 enum FieldVerdict {
     /// No field could be read: what the engine kept is all there is to go by.
     Unread,
-    /// The field shows the abbreviation, its id given to the plan to check again before it is replaced.
-    Shows { field_id: String, letter_before: bool },
+    /// The field shows the abbreviation, its id given to the plan to check again before it is replaced; `joined` when what
+    /// stands before it there joins it to a word (`starts_a_word`).
+    Shows { field_id: String, joined: bool },
     /// Not to be replaced: a password field, a selection, other text than the keys typed.
     Refused(&'static str),
 }
@@ -71,7 +72,8 @@ impl EngineCore {
     /// abbreviation, which waits for the key to come up to be replaced (`pending`); the engine does nothing else with it.
     ///
     /// A space, Enter and Tab end an abbreviation, and so does a sign, unless it is a part of one (`т.` of `т.е.`). The
-    /// keys up to it are then looked up in each reading, so `;sig` typed in the Russian layout (`жышп`) is found too.
+    /// keys up to it are then looked up in each reading, so `;sig` typed in the Russian layout (`жышп`) is found too; one
+    /// that starts with a letter or a digit only as the window shows it (`SnippetStore::find`).
     pub(super) fn snippet_key(&mut self, event: &Stroke) -> EngineResult<bool> {
         if !self.snippets_on() {
             self.snippet_reset(false);
@@ -156,7 +158,7 @@ impl EngineCore {
         let Some((before, _)) = Self::typed_in_field(&field, typed, &ahead) else {
             return FieldVerdict::Refused("other_text");
         };
-        FieldVerdict::Shows { field_id: Self::checked_field_id(&field), letter_before: before.chars().next_back().is_some_and(char::is_alphanumeric) }
+        FieldVerdict::Shows { field_id: Self::checked_field_id(&field), joined: starts_a_word(before.chars()) == Some(false) }
     }
 
     /// Replace the abbreviation `found` at `boundary`, if nothing stands in the way; whether a plan was made.
@@ -169,8 +171,8 @@ impl EngineCore {
         let verdict = if refusal.is_some() { FieldVerdict::Unread } else { self.snippet_field(&typed, boundary, &application) };
         let refusal = refusal.or(match &verdict {
             FieldVerdict::Refused(reason) => Some(*reason),
-            // A letter or a digit before it: `addr` at the end of `paddr` is no abbreviation.
-            FieldVerdict::Shows { letter_before: true, .. } if found.needs_start => Some("inside_word"),
+            // A part of a word: `addr` at the end of `paddr` or `ip_addr` is no abbreviation.
+            FieldVerdict::Shows { joined: true, .. } if found.needs_start => Some("inside_word"),
             // After a click or a move of the caret, with no field to read, nothing says that no letter stands before it.
             FieldVerdict::Unread if found.needs_start && !self.snippet_start => Some("start_unknown"),
             FieldVerdict::Shows { .. } | FieldVerdict::Unread => None,

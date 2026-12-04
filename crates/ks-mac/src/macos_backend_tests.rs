@@ -34,7 +34,7 @@ impl MacPasteboardAPI for Board {
         if let Some(snapshot) = self.snapshot.lock().unwrap().clone() {
             return snapshot;
         }
-        PasteboardContents { items: vec![vec![("public.utf8-plain-text".into(), b"mine".to_vec())]], complete: self.complete }
+        PasteboardContents { items: vec![vec![("public.utf8-plain-text".into(), b"mine".to_vec())]], complete: self.complete, oversized: false }
     }
     fn write_pasteboard(&self, contents: &PasteboardContents) -> bool {
         *self.contents.lock().unwrap() = Some(contents.clone());
@@ -1116,7 +1116,7 @@ fn paste_keys() -> [NativeInput; 4] {
 }
 
 fn mine() -> PasteboardContents {
-    PasteboardContents { items: vec![vec![("public.utf8-plain-text".into(), b"mine".to_vec())]], complete: true }
+    PasteboardContents { items: vec![vec![("public.utf8-plain-text".into(), b"mine".to_vec())]], complete: true, oversized: false }
 }
 
 fn not_put_in(message: &str) -> Result<i32, BackendError> {
@@ -1196,10 +1196,16 @@ fn nothing_is_erased_where_the_text_cannot_go_in() {
     api.no_board.store(true, Ordering::SeqCst);
     assert_eq!(subject.inject_text_expansion(expansion(1, "x", None, &[])), not_put_in("Буфер обмена недоступен"));
     api.no_board.store(false, Ordering::SeqCst);
-    *api.board.snapshot.lock().unwrap() = Some(PasteboardContents { items: Vec::new(), complete: false });
+    *api.board.snapshot.lock().unwrap() = Some(PasteboardContents { items: Vec::new(), complete: false, oversized: false });
     assert_eq!(
         subject.inject_text_expansion(expansion(1, "x", None, &[])),
         not_put_in("Буфер обмена не вернуть таким, как он есть, поэтому текст не вставлен")
+    );
+    // A pasteboard too large to keep says so, a line of text too: the status line tells what to do.
+    *api.board.snapshot.lock().unwrap() = Some(PasteboardContents { items: Vec::new(), complete: false, oversized: true });
+    assert_eq!(
+        subject.inject_text_expansion(expansion(1, "x", None, &[])),
+        not_put_in("В буфере обмена больше 64 МиБ, а текст сокращения вставляется через буфер, и такой буфер потом не вернуть: скопируйте что-нибудь поменьше")
     );
     *api.board.snapshot.lock().unwrap() = None;
     api.board.no_put.store(true, Ordering::SeqCst);

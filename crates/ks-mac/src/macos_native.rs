@@ -615,7 +615,7 @@ fn read_pasteboard_now(limit_bytes: usize) -> PasteboardContents {
                     let size: usize = if data.is_null() { 0 } else { msg_send![data, length] };
                     total += size;
                     if data.is_null() || total > limit_bytes {
-                        return PasteboardContents { items, complete: false };
+                        return PasteboardContents { items, complete: false, oversized: total > limit_bytes };
                     }
                     let bytes: *const u8 = msg_send![data, bytes];
                     kinds.push((text_of(kind), if size == 0 { Vec::new() } else { std::slice::from_raw_parts(bytes, size).to_vec() }));
@@ -623,7 +623,7 @@ fn read_pasteboard_now(limit_bytes: usize) -> PasteboardContents {
                 items.push(kinds);
             }
         }
-        PasteboardContents { items, complete: true }
+        PasteboardContents { items, complete: true, oversized: false }
     })
 }
 
@@ -690,7 +690,7 @@ impl MacPasteboardAPI for NativeMacAPI {
     }
 
     fn read_pasteboard(&self, limit_bytes: usize) -> PasteboardContents {
-        MAIN_THREAD.call(move || read_pasteboard_now(limit_bytes), PasteboardContents { items: Vec::new(), complete: false }, SELECTION_CLIPBOARD_TIMEOUT_SECONDS)
+        MAIN_THREAD.call(move || read_pasteboard_now(limit_bytes), PasteboardContents { items: Vec::new(), complete: false, oversized: false }, SELECTION_CLIPBOARD_TIMEOUT_SECONDS)
     }
 
     fn write_pasteboard(&self, contents: &PasteboardContents) -> bool {

@@ -968,8 +968,12 @@ mod win32 {
 
         /// The buffer and the two positions go to the field's process and back as Windows marshals a message below
         /// `WM_USER`. `EM_GETSEL` writes both positions whole, where its answer packs each into 16 bits.
+        fn field_text_length(&self, window: i64) -> Option<usize> {
+            field_answer(window, WM_GETTEXTLENGTH, 0, 0, FIELD_TEXT_TIMEOUT_MS)
+        }
+
         fn field_text(&self, window: i64) -> Option<FieldText> {
-            let length = field_answer(window, WM_GETTEXTLENGTH, 0, 0, FIELD_TEXT_TIMEOUT_MS)?;
+            let length = self.field_text_length(window)?;
             let mut buffer = vec![0u16; length + 1];
             let copied = field_answer(window, WM_GETTEXT, buffer.len(), buffer.as_mut_ptr().to::<LPARAM>(), FIELD_TEXT_TIMEOUT_MS)?;
             let text = String::from_utf16(buffer.get(..copied)?).ok()?;

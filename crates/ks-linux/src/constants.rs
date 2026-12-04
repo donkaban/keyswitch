@@ -41,6 +41,9 @@ pub const DESKTOP_SWITCH_SETTLE_MS: u64 = 250;
 /// once, its text for `{clipboard}` or all it holds before the text of an abbreviation takes its place. One that has not
 /// answered by then leaves the abbreviation as typed.
 pub const CLIPBOARD_ANSWER_TIMEOUT_SECONDS: f64 = 1.0;
+/// Why an expansion on X11 erased nothing: the user pressed a key or a mouse button after the keys it knows
+/// (`X11Backend::typed_after`), and that key is in the window already.
+pub const X11_KEYS_TYPED_MEANWHILE: &str = "Пока готовилась подстановка, нажаты новые клавиши";
 /// How long the text of an abbreviation stays on the clipboard after its Ctrl+V before the user's clipboard comes back.
 /// Nothing says when the window has read it all, and one that asks after the clipboard came back pastes the user's own
 /// text. Espanso waits 300 ms by default (`restore_clipboard_delay`, espanso.org/docs/configuration/options); half a

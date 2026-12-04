@@ -115,6 +115,11 @@ pub const SLOW_FIELD_WAIT_SECONDS: f64 = 0.5;
 pub const SLOW_FIELD_WAIT_PER_KEY_SECONDS: f64 = 0.06;
 /// Step at which such a field is read again while it does not show them.
 pub const SLOW_FIELD_POLL_SECONDS: f64 = 0.02;
+/// The longest text, in UTF-16 units, of a field that handles keys late in which an abbreviation is replaced. Each reading
+/// copies the whole document (`WM_GETTEXT`), and a Rich Edit field gives at most "64K" so (its documentation sends a
+/// longer text to `EM_STREAMOUT`): 64 KiB of UTF-16, the smaller of the two ways to read that, and one copy every
+/// `SLOW_FIELD_POLL_SECONDS` stays small.
+pub const SLOW_FIELD_MAX_TEXT_UNITS: usize = 32_768;
 /// How long each answer of a field about its text and selection is waited for; a field busy longer is read again.
 pub const FIELD_TEXT_TIMEOUT_MS: u32 = 100;
 /// How long a field has to take a message that selects or puts in text (`EM_SETSEL`, `EM_REPLACESEL`).
@@ -282,6 +287,17 @@ pub const UIA_EDIT_CONTROL_TYPE_ID: i32 = 50004;
 /// of microsoft/terminal). Typing does not replace text selected in a console, and Ctrl+C there stops the running
 /// program when nothing is selected, so the selection hotkeys stay out of them.
 pub const CONSOLE_WINDOW_CLASSES: [&str; 2] = ["ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS"];
+/// Terminals with a window of their own, which `CONSOLE_WINDOW_CLASSES` do not catch: they paste with Shift+Insert, and
+/// Ctrl+V goes to the program in them as a key. PuTTY, PuTTYtel and pterm name their window class after themselves, with
+/// `.ansi` after the name for a window without Unicode (`terminal_window_class_w` and `terminal_window_class_a` in
+/// windows/window.c, the names in windows/CMakeLists.txt, PuTTY 0.85), and paste with Shift-Ins (section 3.1.1 of the
+/// PuTTY manual).
+pub const PUTTY_WINDOW_CLASSES: [&str; 6] = ["PuTTY", "PuTTY.ansi", "PuTTYtel", "PuTTYtel.ansi", "pterm", "pterm.ansi"];
+/// mintty (the terminal of Git for Windows, Cygwin and MSYS2) names its window class `mintty`, and `mintty_<N>` with
+/// tabs kept in sync above level 1 (src/winmain.c and docs/mintty.1 of mintty, where Shift+Ins pastes); a class the user
+/// gives it (`--class`) is not known.
+pub const MINTTY_WINDOW_CLASS: &str = "mintty";
+pub const MINTTY_SYNC_CLASS_PREFIX: &str = "mintty_";
 /// The field of Notepad of Windows 11. Its text service takes keys sent in one burst asynchronously and loses some when
 /// they replace a selection: `привет мир` typed over one came out as `привет `, and pasted it was whole. A selection
 /// hotkey pastes its result there (`WindowsBackend::pasted_selection`), and the text of an abbreviation goes there by the

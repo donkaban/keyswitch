@@ -353,6 +353,10 @@ fn window_calls() {
         window.save_snippet_from_editor();
         window.edit_snippet(";e2e2", "Вторая");
         window.save_snippet_from_editor();
+        // «Новое» empties the editor: there is nothing to save, and the list stays as it is.
+        window.edit_snippet(";e2e", "Строка 1\n{date}");
+        window.new_snippet_in_editor();
+        window.save_snippet_from_editor();
         gtk_app::refresh_current("automation");
         // A list whose file cannot be written stays as it was, and the window says so.
         let file = ks_config::snippets::SnippetStore::default_path();

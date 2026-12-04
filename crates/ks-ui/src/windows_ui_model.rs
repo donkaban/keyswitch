@@ -891,6 +891,59 @@ pub fn snippet_row(snippet: &Snippet) -> [String; 2] {
     [snippet.trigger.clone(), snippet_preview(&snippet.replacement)]
 }
 
+/// What the editor of abbreviations in the settings window works on, the same on every system: an abbreviation of the
+/// list put in it, which «Сохранить» changes (under a new name too), or a new one. «Новое», a save that went through and
+/// the edited one leaving the list start a new one. Saving never overwrites another abbreviation of the list: the store
+/// refuses that (`SnippetStore::save`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SnippetEditor {
+    editing: Option<String>,
+}
+
+impl SnippetEditor {
+    /// `trigger` of the list put in the editor.
+    pub fn edit(&mut self, trigger: &str) {
+        self.editing = Some(trigger.to_owned());
+    }
+
+    /// The abbreviation the user named put in the editor, where the list is no list to pick from (macOS): it, or why not.
+    pub fn open<'a>(&mut self, snippets: &'a [Snippet], trigger: &str) -> Result<&'a Snippet, String> {
+        let name = trigger.trim();
+        let Some(found) = snippets.iter().find(|snippet| snippet.trigger == name) else {
+            return Err(if name.is_empty() { "Укажите сокращение из списка".to_owned() } else { format!("Сокращения «{name}» нет в списке") });
+        };
+        self.edit(&found.trigger);
+        Ok(found)
+    }
+
+    /// «Новое», or a save that went through: what the editor holds next is a new abbreviation.
+    pub fn start_new(&mut self) {
+        self.editing = None;
+    }
+
+    /// The list as it is now: an abbreviation that left it is edited no longer.
+    pub fn list_changed(&mut self, snippets: &[Snippet]) {
+        if self.editing.as_ref().is_some_and(|edited| !snippets.iter().any(|snippet| snippet.trigger == *edited)) {
+            self.editing = None;
+        }
+    }
+
+    /// The abbreviation «Сохранить» changes, if any: `previous` of `SnippetStore::save`.
+    #[must_use]
+    pub fn editing(&self) -> Option<&str> {
+        self.editing.as_deref()
+    }
+
+    /// What the window shows above the editor.
+    #[must_use]
+    pub fn status(&self) -> String {
+        match &self.editing {
+            Some(trigger) => format!("Изменяется «{trigger}»: «Сохранить» заменит его, «Новое» начнёт другое сокращение"),
+            None => "Новое сокращение: «Сохранить» добавит его в список".to_owned(),
+        }
+    }
+}
+
 /// `_refresh_log_state`: whether the journal is really being written, and how large. `status` is `log_status()`.
 #[must_use]
 pub fn log_state_text(status: &LogStatus, path: &str, rotation: &str) -> String {
@@ -1371,6 +1424,30 @@ mod tests {
         assert!(snippet_template_hint(true).contains("{date:YYYY-MM-DD}") && snippet_template_hint(true).contains("{{ и }}"));
         assert!(snippet_template_hint(true).ends_with("прежнее содержимое назад."));
         assert!(snippet_template_hint(false).contains("Wayland"));
+    }
+
+    #[test]
+    fn the_snippet_editor_says_what_it_changes_and_starts_a_new_one() {
+        let list = [Snippet::new(";sig", "Подпись"), Snippet::new(";addr", "Адрес")];
+        let mut editor = SnippetEditor::default();
+        assert_eq!((editor.editing(), editor.status()), (None, "Новое сокращение: «Сохранить» добавит его в список".to_owned()));
+        editor.edit(";sig");
+        assert_eq!(editor.editing(), Some(";sig"));
+        assert_eq!(editor.status(), "Изменяется «;sig»: «Сохранить» заменит его, «Новое» начнёт другое сокращение");
+        // «Новое»: what is saved next is added, and renames nothing.
+        editor.start_new();
+        assert_eq!(editor.editing(), None);
+        // Named where the list is a text.
+        assert_eq!(editor.open(&list, " ;addr ").map(|snippet| snippet.replacement.as_str()), Ok("Адрес"));
+        assert_eq!(editor.editing(), Some(";addr"));
+        assert_eq!(editor.open(&list, ";none"), Err("Сокращения «;none» нет в списке".to_owned()));
+        assert_eq!(editor.open(&list, " "), Err("Укажите сокращение из списка".to_owned()));
+        assert_eq!(editor.editing(), Some(";addr"), "a name not found leaves the editor as it was");
+        // Still on the list, it stays edited; gone from it, the editor holds a new one.
+        editor.list_changed(&list);
+        assert_eq!(editor.editing(), Some(";addr"));
+        editor.list_changed(&list[..1]);
+        assert_eq!(editor.editing(), None);
     }
 
     #[test]

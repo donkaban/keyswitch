@@ -1563,6 +1563,59 @@ fn a_paste_that_fails_after_the_erase_types_the_keys_after_the_abbreviation_agai
     assert_eq!(fake.calls(), grabbed(&[&[Call::Fake(true, BACKSPACE)]]));
 }
 
+/// The user's press as the RECORD thread hears it: an X event of `kind`, its key or button, at `time` on the server's
+/// clock.
+fn heard(shared: &Shared, kind: u8, code: u8, time: u32) {
+    let api = shared.api().expect("open");
+    shared.handle_record_data(&*api, RecordChunk { category: XRECORD_FROM_SERVER, client_swapped: false, data: payload(kind, code, 0, time) });
+}
+
+#[test]
+fn a_key_typed_while_the_clipboard_is_put_aside_leaves_the_abbreviation_as_typed() {
+    // The boundary is pressed at 1. A letter or a click after it is in the window already: the Backspaces would erase it
+    // instead of the abbreviation. Shift for the next capital, the wheel, and a key the expansion knows change nothing there.
+    let cases = [
+        (X11_KEY_PRESS, A, 2, true),
+        (X11_BUTTON_PRESS, 1, 2, true),
+        (X11_KEY_PRESS, SHIFT_L, 2, false),
+        (X11_BUTTON_PRESS, X11_WHEEL_BUTTONS[0], 2, false),
+        (X11_KEY_PRESS, A, 1, false),
+    ];
+    for (kind, code, time, typed) in cases {
+        let fake = Fake::new();
+        let (backend, server, said) = pasting(&fake, copied());
+        let shared = backend.shared.clone();
+        server.lock().unwrap().meanwhile = Some(Box::new(move || heard(&shared, kind, code, time)));
+        let boundary = space();
+        let outcome = backend.inject_text_expansion(expansion(2, "a\nb", Some(&boundary), &[], false));
+        said.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut calls = LENT.map(str::to_owned).to_vec();
+        if typed {
+            assert_eq!(outcome, Err(refused(X11_KEYS_TYPED_MEANWHILE)), "{kind} {code}");
+            assert!(fake.calls().is_empty(), "nothing erased");
+            assert_eq!(expected_len(&backend), 0);
+            calls.extend(["stamp", "wait", "own 1000", "wait forever"].map(str::to_owned));
+            assert_eq!(clipboard_calls(&server), calls, "the clipboard given back at once");
+        } else {
+            assert_eq!(outcome, Ok(0), "{kind} {code}");
+            assert_eq!(fake.calls(), grabbed(&[&backspaces(3), &ctrl_v()]));
+        }
+    }
+    // A line typed key by key: a key heard before the expansion began and not given to it.
+    let fake = Fake::new();
+    let backend = ready(&fake);
+    heard(&backend.shared, X11_KEY_PRESS, A, 7);
+    let (boundary, late) = (space(), [KeyEvent { timestamp: 5, ..stroke(false) }]);
+    assert_eq!(backend.inject_text_expansion(expansion(2, "a", Some(&boundary), &late, false)), Err(refused(X11_KEYS_TYPED_MEANWHILE)));
+    assert!(fake.calls().is_empty());
+    let late = [KeyEvent { timestamp: 7, ..stroke(false) }];
+    assert_eq!(backend.inject_text_expansion(expansion(2, "a", Some(&boundary), &late, false)), Ok(0), "the last key it knows is the last heard");
+    // The server's clock went round: a time just past zero is newer than one just before the end.
+    heard(&backend.shared, X11_KEY_PRESS, A, 3);
+    let late = [KeyEvent { timestamp: i64::from(u32::MAX), ..stroke(false) }];
+    assert_eq!(backend.inject_text_expansion(expansion(2, "a", Some(&boundary), &late, false)), Err(refused(X11_KEYS_TYPED_MEANWHILE)));
+}
+
 #[test]
 fn a_clipboard_that_stops_answering_after_the_paste_is_only_logged() {
     let fake = Fake::new();

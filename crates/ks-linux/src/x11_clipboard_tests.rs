@@ -72,6 +72,8 @@ pub(crate) struct Server {
     /// How long each wait for an event could last.
     pub(crate) waits: Vec<Option<Duration>>,
     pub(crate) answered: Vec<(SelectionRequest, Option<PropertyValue>)>,
+    /// What happens elsewhere while the owner is first asked for the clipboard: a key the user types meanwhile.
+    pub(crate) meanwhile: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Server {
@@ -126,10 +128,16 @@ impl SelectionLink for Link {
     }
 
     fn convert(&self, target: u32) -> Result<(), String> {
-        let mut server = self.call(format!("convert {}", name(target)))?;
-        if let Some(answer) = server.answers.get(&target).cloned() {
-            server.events.push_back(SelectionEvent::Converted { target, delivered: answer.is_some() });
-            server.written.extend(answer);
+        let meanwhile = {
+            let mut server = self.call(format!("convert {}", name(target)))?;
+            if let Some(answer) = server.answers.get(&target).cloned() {
+                server.events.push_back(SelectionEvent::Converted { target, delivered: answer.is_some() });
+                server.written.extend(answer);
+            }
+            server.meanwhile.take()
+        };
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
         }
         Ok(())
     }
@@ -464,6 +472,18 @@ fn serving_ends_when_another_program_takes_the_clipboard() {
     server.lock().unwrap().calls.clear();
     assert!(clipboard.give_back(Some(saved), soon()).unwrap().is_none());
     assert!(calls(&server).is_empty());
+}
+
+#[test]
+fn a_copy_made_as_the_clipboard_is_given_back_is_left_alone() {
+    let (server, mut clipboard) = opened(Server::new());
+    assert_eq!(clipboard.lend("x", soon()), Ok(()));
+    // Another program takes the clipboard once the serving is over, before the server tells its time for the giving back.
+    queue(&server, &[SelectionEvent::Cleared]);
+    server.lock().unwrap().calls.clear();
+    let saved = SavedClipboard { items: vec![(atom("UTF8_STRING"), bytes("UTF8_STRING", b"copied"))] };
+    assert!(clipboard.give_back(Some(saved), soon()).unwrap().is_none());
+    assert_eq!(calls(&server), ["stamp", "wait", "wait"], "not taken over the copy");
 }
 
 #[test]

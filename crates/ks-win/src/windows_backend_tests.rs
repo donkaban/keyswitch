@@ -141,6 +141,8 @@ struct FakeState {
     window_takes_switch: bool,
     /// What the field answers for its text and selection, one reading at a time; none left is no answer.
     field_texts: VecDeque<Option<FieldText>>,
+    /// What the field says of its length (`field_text_length`).
+    field_length: Option<usize>,
     /// The messages sent to a field, with the field, and whether it takes the next ones (it does once none are left).
     field_messages: Vec<(i64, FieldMessage)>,
     field_answers: VecDeque<bool>,
@@ -214,6 +216,7 @@ impl FakeWindowsAPI {
                 window_request_posted: false,
                 window_takes_switch: false,
                 field_texts: VecDeque::new(),
+                field_length: Some(0),
                 field_messages: Vec::new(),
                 field_answers: VecDeque::new(),
             }),
@@ -481,6 +484,10 @@ impl WindowsSelectionAPI for FakeWindowsAPI {
             return Ok(true);
         }
         Ok(state.restores.remove(0))
+    }
+
+    fn field_text_length(&self, _window: i64) -> Option<usize> {
+        self.state().field_length
     }
 
     fn field_text(&self, _window: i64) -> Option<FieldText> {
@@ -4841,6 +4848,24 @@ fn a_slow_field_gets_the_text_by_its_own_messages_once_it_shows_the_abbreviation
 }
 
 #[test]
+fn a_slow_field_with_a_long_document_or_no_length_is_refused_before_any_reading() {
+    let longer = format!("В документе больше {SLOW_FIELD_MAX_TEXT_UNITS} знаков: здесь сокращение не раскрывается");
+    for (length, message) in [(Some(SLOW_FIELD_MAX_TEXT_UNITS + 1), longer.as_str()), (None, "Поле не ответило, сколько в нём текста")] {
+        let (api, clock, subject) = slow_field(&[Some(("ab ", 3, 3))]);
+        api.state().field_length = length;
+        assert_eq!(subject.inject_text_expansion(typed_expansion("ab", "x", Some(&space()), &[], false)), not_put_in(message));
+        assert_eq!(api.state().field_texts.len(), 1, "the document is not read");
+        assert_eq!(polls(&clock), 0, "nothing is waited for");
+        assert!(api.sent().is_empty() && api.state().field_messages.is_empty());
+    }
+    // One at the limit is read and replaced in.
+    let (api, _clock, subject) = slow_field(&[Some(("ab ", 3, 3))]);
+    api.state().field_length = Some(SLOW_FIELD_MAX_TEXT_UNITS);
+    assert_eq!(subject.inject_text_expansion(typed_expansion("ab", "x", Some(&space()), &[], false)), Ok(0));
+    assert_eq!(api.state().field_messages.len(), 2);
+}
+
+#[test]
 fn a_slow_field_that_does_not_show_the_abbreviation_or_answer_keeps_it() {
     // A key after the abbreviation with no character to put in: nothing is read or touched.
     let (api, _clock, subject) = slow_field(&[Some(("ab", 2, 2))]);
@@ -4925,6 +4950,47 @@ fn a_console_and_a_remote_window_get_one_line_typed_and_refuse_more() {
     let (api, _clock, subject) = remote_backend(Some(0));
     assert_eq!(subject.inject_text_expansion(expansion(1, &long, None, &[], false)), Ok(0));
     assert_eq!(api.sent().len(), 1);
+}
+
+fn shift_insert_keys() -> Vec<NativeInput> {
+    vec![
+        NativeInput::key(true, VK_SHIFT),
+        NativeInput::extended_key(true, VK_INSERT),
+        NativeInput::extended_key(false, VK_INSERT),
+        NativeInput::key(false, VK_SHIFT),
+    ]
+}
+
+#[test]
+fn a_terminal_of_its_own_window_gets_no_lines_and_a_paste_by_shift_insert() {
+    for class in ["PuTTY", "PuTTYtel.ansi", "pterm", "mintty", "mintty_2"] {
+        let api = typing_api("ab");
+        api.state().window_classes.insert(WINDOWS_FAKE_HWND, class.to_owned());
+        let subject = backend(&api);
+        // Lines would run there as commands.
+        assert_eq!(
+            subject.inject_text_expansion(expansion(2, "a\nb", Some(&space()), &[], false)),
+            not_put_in("В окне терминала текст из нескольких строк не вставляется: строки выполнились бы как команды"),
+            "{class}"
+        );
+        assert!(api.sent().is_empty(), "{class}");
+        // A line the layout types goes as its characters; the clipboard's text and a character off the keyboard are pasted
+        // with Shift+Insert, Ctrl+V being a key there.
+        assert_eq!(subject.inject_text_expansion(expansion(2, "ab", Some(&space()), &[], false)), Ok(0), "{class}");
+        for (text, paste) in [("ab", true), ("a→", false)] {
+            assert_eq!(subject.inject_text_expansion(expansion(2, text, Some(&space()), &[], paste)), Ok(0), "{class} {text}");
+        }
+        let mut typed = backspaces(3);
+        typed.extend(characters("ab"));
+        typed.extend(space_keys());
+        let mut pasted = backspaces(3);
+        pasted.extend(shift_insert_keys());
+        pasted.extend(space_keys());
+        assert_eq!(api.sent(), [typed, pasted.clone(), pasted], "{class}");
+    }
+    // A name that only begins like one is any window.
+    assert!(!shift_insert_terminal("minttyx"));
+    assert!(!shift_insert_terminal("putty"));
 }
 
 #[test]

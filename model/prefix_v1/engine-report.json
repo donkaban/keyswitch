@@ -277,7 +277,7 @@
     "crates/ks-backend/src/system_model.rs": "4fe1ac7dbf6d0a465824740bb5e1483d89550c30a8b4f4ff34310bd2e0f1ae2f",
     "crates/ks-config/src/app_quirks.rs": "46d8b8b43e7cbf043acaff558cdfe7ee7d43a4163794a3623de71f70f143f605",
     "crates/ks-config/src/config.rs": "70349abe49bbefb50a5fb11f9400bb96d7eb7eb7fe6531780d16a8ccfa4ce1db",
-    "crates/ks-config/src/constants.rs": "304f61288653f3160465c80ba39289cd4c8c01b6efb537257e9ea535f8726492",
+    "crates/ks-config/src/constants.rs": "57554415730c9ac8282841531f06aaad96c66a30b82cb8271d291e2cc62e742f",
     "crates/ks-config/src/history.rs": "dbfa4db6c90bee6a15869fa6976eb10a943ad8b12919de94548be1a8e6877aff",
     "crates/ks-config/src/indicator.rs": "e23bce05e4d1d184f8b8fe5266b37499142417de4730578b97e507da74383a1c",
     "crates/ks-config/src/installation.rs": "e020379b678c8c0138a8f78d271b7be8bc7ba8f60aa212fdf3401bce9c63005b",
@@ -292,7 +292,7 @@
     "crates/ks-config/src/selection_text.rs": "cc335d983d722b388bdf8b35182e7b089354ab62fc40fa3164644a05f827bf87",
     "crates/ks-config/src/settings_diagnostics.rs": "de1dc38c796ce7ee66694145b646709aa6b3a9097d91721e53686952d3e36199",
     "crates/ks-config/src/settings_file.rs": "18393960552f35fbea9ea500e1a96d6e5571d547a34160a0e393b254943202dd",
-    "crates/ks-config/src/snippets.rs": "6600399bcf0992f0b55efa1ff24e488345780534993a60cb4de4a6d1a203e96a",
+    "crates/ks-config/src/snippets.rs": "16f1178afa0387be19fa57fd8cbda85618160cdff18f63823e1f64180a1c5e33",
     "crates/ks-context/src/constants.rs": "6a9ea5845521020794b43c6405d6205986a5d63cb9c8b66257292833a4b9cff4",
     "crates/ks-context/src/context_action_features.rs": "12f770d9b4812dc796b6e224af972de75a1eaf412539f29e651032b5c82f7127",
     "crates/ks-context/src/context_model.rs": "7593025a95071511389421ad27ea69126db4074c69cc4f65467a0ce72f4f57f7",
@@ -323,7 +323,7 @@
     "crates/ks-engine/src/engine/retyped.rs": "40e9958c4124e9beeddde23fecd229e660e2c690f3d682bd834fd5cb55253bd2",
     "crates/ks-engine/src/engine/selection.rs": "7145a8fd3cf50b538a0ab30f4b31d4653c2fd6ac804a0f84107e6e1a8f1f4d58",
     "crates/ks-engine/src/engine/shared.rs": "437807dd9714a0be554d9ddfb232e914a42e57fe4489f8e350d7f8311138dc94",
-    "crates/ks-engine/src/engine/snippet.rs": "eeeb373d2acfef0f4599b5ea2f9df56fa1550e4626179bdb19c116f07bb1b884",
+    "crates/ks-engine/src/engine/snippet.rs": "44f12fb606f521d33c4ffdca31e87297c607647d295730bfaecf4ec2a6208e6a",
     "crates/ks-engine/src/engine/state.rs": "098d863bec692dbfe0d5173a0bbca542c410bdf90edbc6c498da8b1b056474d9",
     "crates/ks-engine/src/engine/types.rs": "3a84d717ba29c2859b3f2897cd8f025fad2a4db7b83b75cc9cbe0a45b3fe47e1",
     "crates/ks-engine/src/engine/word_parts.rs": "2a2bc05cdf8f97119a292aa2b46f9ffc9469e27b08e3f914b2d166364291ac93",
@@ -556,8 +556,8 @@
     }
   },
   "runtime_regression": {
-    "previous_report": "model/prefix_v1/engine-history/efd5cb9d1ab117595d8054e35f38d1b1e49f1a6d92fff9218c7ad82b44fde812.json",
-    "previous_sha256": "efd5cb9d1ab117595d8054e35f38d1b1e49f1a6d92fff9218c7ad82b44fde812"
+    "previous_report": "model/prefix_v1/engine-history/cd0bdd0462c518eeb8663287d0695f09b55a46edf656faaafe3b5f1500d9b05d.json",
+    "previous_sha256": "cd0bdd0462c518eeb8663287d0695f09b55a46edf656faaafe3b5f1500d9b05d"
   },
   "schema_version": 1,
   "scope": "in-process physical keys/live layout/exact final text/two spaces; separate observed and simulated field contexts; not native OS proof",

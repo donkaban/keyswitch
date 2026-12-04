@@ -41,6 +41,10 @@ pub const SNIPPET_MAX_CHARACTERS: usize = 4096;
 /// The longest abbreviation, in characters. The engine keeps one character more of what was typed since the last space
 /// (`EngineCore::snippet_keys`), to see what stands before the longest one.
 pub const SNIPPET_TRIGGER_MAX_CHARACTERS: usize = 64;
+/// The signs that may stand before an abbreviation that starts with a letter or a digit: opening brackets and quotes,
+/// typed where a word begins (`("addr`). Any other sign there joins it to the word before (`ip_addr`, `my-addr`), and so
+/// does one of these with a letter right before it (`don't`).
+pub const SNIPPET_OPENING_SIGNS: [char; 9] = ['(', '[', '{', '"', '\'', '«', '„', '“', '‘'];
 /// The placeholders of an expansion, each by its English and Russian name (`snippets::render_snippet`).
 pub const SNIPPET_DATE_NAMES: [&str; 2] = ["date", "дата"];
 pub const SNIPPET_TIME_NAMES: [&str; 2] = ["time", "время"];

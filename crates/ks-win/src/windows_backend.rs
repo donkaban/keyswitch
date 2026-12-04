@@ -51,11 +51,11 @@ use crate::constants::{
     ALT_KEYS, CF_UNICODETEXT, CHROMIUM_WINDOW_CLASS, CLIPBOARD_SNAPSHOT_MAX_BYTES, CONSOLE_WINDOW_CLASSES, CONTROL_KEYS, DWORD_MASK,
     ENGINE_HOLD_MAX_MS, HELD_KEY_RETRY_POLL_SECONDS, HELD_KEY_RETRY_SECONDS, HOOK_SILENCE_MS, KEY_IN_FLIGHT_POLL_SECONDS, KEY_IN_FLIGHT_WAIT_SECONDS,
     KEYBOARD_LISTENER_START_TIMEOUT_SECONDS, KEYBOARD_LISTENER_STOP_TIMEOUT_SECONDS, LANG_ENGLISH, LANG_RUSSIAN,
-    LAYOUT_SWITCH_FAST_POLL_SECONDS, LAYOUT_SWITCH_FAST_POLL_WINDOW_SECONDS, LAYOUT_SWITCH_POLL_SECONDS, LAYOUT_SWITCH_WINDOW_FALLBACK_SECONDS, LOWORD_MASK, MILLISECONDS_PER_SECOND, MODIFIER_KEYS, MODIFIER_RECHECK_GAP_MS, REMOTE_INPUT_APPLICATIONS,
+    LAYOUT_SWITCH_FAST_POLL_SECONDS, LAYOUT_SWITCH_FAST_POLL_WINDOW_SECONDS, LAYOUT_SWITCH_POLL_SECONDS, LAYOUT_SWITCH_WINDOW_FALLBACK_SECONDS, LOWORD_MASK, MILLISECONDS_PER_SECOND, MINTTY_SYNC_CLASS_PREFIX, MINTTY_WINDOW_CLASS, MODIFIER_KEYS, MODIFIER_RECHECK_GAP_MS, PUTTY_WINDOW_CLASSES, REMOTE_INPUT_APPLICATIONS,
     REMOTE_KEY_INTERVAL_MAX_MS, TRANSLATIONS_KEPT_MAX,
     KEYPAD_SLASH_KEY_NAME, KEYS_TYPED_BY_VIRTUAL_KEY, PRIMARY_LANGID_MASK, SCAN_CODE_LEFT_SHIFT, SCAN_CODE_RIGHT_SHIFT, SELECTION_ACCESSIBILITY_POLL_SECONDS, SELECTION_ACCESSIBILITY_WAIT_SECONDS, SELECTION_CLIPBOARD_POLL_SECONDS, SELECTION_CLIPBOARD_TIMEOUT_SECONDS,
     SELECTION_COMMAND_MAX_CHARACTERS, SELECTION_PASTE_CONFIRM_SECONDS, SHELL_TRAY_WINDOW_CLASSES, SHIFT_KEYS, SLOW_FIELD_POLL_SECONDS,
-    SLOW_FIELD_WAIT_PER_KEY_SECONDS, SLOW_FIELD_WAIT_SECONDS, SLOW_INPUT_FIELD_CLASSES, SUPER_KEYS,
+    SLOW_FIELD_MAX_TEXT_UNITS, SLOW_FIELD_WAIT_PER_KEY_SECONDS, SLOW_FIELD_WAIT_SECONDS, SLOW_INPUT_FIELD_CLASSES, SUPER_KEYS,
     TEXT_EXPANSION_PASTE_SETTLE_SECONDS, TEXT_EXPANSION_REMOTE_MAX_KEYS,
     UNOWNED_HOLD_MAX_MS, UNSEEN_INPUT_MIN_TIMES, VK_0, VK_9, VK_A, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F24,
     VK_HOME, VK_INSERT, VK_LAST, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_MENU_MASK, VK_NEXT, VK_OEM_1,
@@ -274,6 +274,9 @@ pub trait WindowsSelectionAPI {
     /// The text and the selection of the field `window` (`WM_GETTEXT`, `EM_GETSEL`), None when it has not answered each
     /// within `FIELD_TEXT_TIMEOUT_MS`.
     fn field_text(&self, window: i64) -> Option<FieldText>;
+    /// The length of the text of the field `window` in UTF-16 units, or more (`WM_GETTEXTLENGTH`), None when it has not
+    /// answered within `FIELD_TEXT_TIMEOUT_MS`.
+    fn field_text_length(&self, window: i64) -> Option<usize>;
     /// Whether the field `window` took `message` within `FIELD_MESSAGE_TIMEOUT_MS`.
     fn send_field_message(&self, window: i64, message: &FieldMessage) -> bool;
 }
@@ -429,6 +432,13 @@ pub fn key_name_exists(name: &str) -> bool {
 pub fn remote_input_application(application: &str) -> bool {
     let name = pystr::casefold(application);
     REMOTE_INPUT_APPLICATIONS.iter().any(|client| name.contains(client))
+}
+
+/// Whether a window of class `class` is a terminal with a window of its own that pastes with Shift+Insert
+/// (`PUTTY_WINDOW_CLASSES`, `MINTTY_WINDOW_CLASS`).
+#[must_use]
+pub fn shift_insert_terminal(class: &str) -> bool {
+    PUTTY_WINDOW_CLASSES.contains(&class) || class == MINTTY_WINDOW_CLASS || class.starts_with(MINTTY_SYNC_CLASS_PREFIX)
 }
 
 /// The events that type `character` as itself (`KEYEVENTF_UNICODE`), KeySwitch's own; None unless it is one UTF-16 unit,
@@ -2058,7 +2068,8 @@ impl Inner {
     /// Ctrl+V, and the clipboard is given back what it held: typed, a line feed is an Enter, which sends a message or a
     /// form. A console and a window that sends the keys on to another computer get typed characters only: Ctrl+V is no
     /// paste in every terminal, a line typed there runs as a command, and the other computer pastes its own clipboard. A
-    /// text of several lines is refused there.
+    /// text of several lines is refused there. A terminal with a window of its own (PuTTY, mintty: `shift_insert_terminal`)
+    /// gets no lines either, and is pasted into with Shift+Insert, its paste: Ctrl+V goes to the program in it as a key.
     ///
     /// The Backspaces, the text, the boundary and the keys typed after it go in one `SendInput` call, which Windows keeps
     /// together: nothing is left between the abbreviation erased and the keys after it typed again. Only a window that
@@ -2091,11 +2102,13 @@ impl Inner {
         if boundary.into_iter().chain(late).any(|stroke| stroke.keycode == 0) {
             return Err(not_expanded("У клавиши нет скан-кода, набрать её заново нельзя"));
         }
-        let console = clipboard
-            .is_some_and(|clipboard| CONSOLE_WINDOW_CLASSES.contains(&clipboard.window_class(self.api.foreground_window()).as_str()));
+        let class = clipboard.map_or_else(String::new, |clipboard| clipboard.window_class(self.api.foreground_window()));
+        let console = CONSOLE_WINDOW_CLASSES.contains(&class.as_str());
+        // A terminal with a window of its own pastes with Shift+Insert: Ctrl+V goes to the program in it as a key.
+        let terminal = shift_insert_terminal(&class);
         let remote = remote_input_application(&self.api.active_application());
         let lines = text.contains('\n');
-        if lines && console {
+        if lines && (console || terminal) {
             return Err(not_expanded("В окне терминала текст из нескольких строк не вставляется: строки выполнились бы как команды"));
         }
         if lines && remote {
@@ -2130,12 +2143,17 @@ impl Inner {
             let held = self.held_shift();
             let mut shortcut = Vec::with_capacity(6);
             shortcut.extend(held.map(|scan_code| NativeInput::scan(false, scan_code)));
-            shortcut.extend([
-                NativeInput::key(true, VK_CONTROL),
-                NativeInput::key(true, VK_V),
-                NativeInput::key(false, VK_V),
-                NativeInput::key(false, VK_CONTROL),
-            ]);
+            shortcut.extend(if terminal {
+                // Insert is an extended key: without the flag it is the keypad's 0.
+                [
+                    NativeInput::key(true, VK_SHIFT),
+                    NativeInput::extended_key(true, VK_INSERT),
+                    NativeInput::extended_key(false, VK_INSERT),
+                    NativeInput::key(false, VK_SHIFT),
+                ]
+            } else {
+                [NativeInput::key(true, VK_CONTROL), NativeInput::key(true, VK_V), NativeInput::key(false, VK_V), NativeInput::key(false, VK_CONTROL)]
+            });
             shortcut.extend(held.map(|scan_code| NativeInput::scan(true, scan_code)));
             keys.push(shortcut);
         } else {
@@ -2176,7 +2194,8 @@ impl Inner {
     /// are selected (`EM_SETSEL`) and replaced by the text and the characters of `keys_after` in one message
     /// (`EM_REPLACESEL`). Each step answered in the same virtual machine, sent from another process, the text of two lines
     /// with its line break whether it went as CR-LF, LF or CR. A field that does not show them in time, or a key after
-    /// the abbreviation that types no character, leaves the abbreviation as typed.
+    /// the abbreviation that types no character, leaves the abbreviation as typed. So does, at once and with no reading, a
+    /// document longer than `SLOW_FIELD_MAX_TEXT_UNITS` or a field that does not say how long its text is.
     fn replace_in_slow_field<'a>(
         &self,
         field_api: &dyn WindowsSelectionAPI,
@@ -2192,9 +2211,17 @@ impl Inner {
         };
         let shown = format!("{typed}{typed_after}");
         let count = shown.encode_utf16().count();
+        let field = self.input_place();
+        // Asked once, before anything is waited for: a document too long to read is refused at once.
+        match field_api.field_text_length(field) {
+            None => return Err(not_expanded("Поле не ответило, сколько в нём текста")),
+            Some(length) if length > SLOW_FIELD_MAX_TEXT_UNITS => {
+                return Err(not_expanded(format!("В документе больше {SLOW_FIELD_MAX_TEXT_UNITS} знаков: здесь сокращение не раскрывается")));
+            }
+            Some(_) => {}
+        }
         self.typed_key_by_key.store(false, Ordering::Relaxed);
         let _inject_inner = lock(&self.inject_lock);
-        let field = self.input_place();
         let deadline = self.clock.monotonic() + SLOW_FIELD_WAIT_SECONDS + count.to::<f64>() * SLOW_FIELD_WAIT_PER_KEY_SECONDS;
         let caret = loop {
             if self.typing_place_left() {

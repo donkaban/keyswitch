@@ -7,7 +7,7 @@
 use crate::config::set_aside_unreadable;
 use crate::constants::{
     SNIPPET_CLIPBOARD_NAMES, SNIPPET_DATETIME_FORMAT, SNIPPET_DATETIME_NAMES, SNIPPET_DATE_FIELDS, SNIPPET_DATE_FORMAT,
-    SNIPPET_DATE_NAMES, SNIPPET_MAX_CHARACTERS, SNIPPET_SHORT_YEAR_MODULUS, SNIPPET_TIME_FORMAT, SNIPPET_TIME_NAMES,
+    SNIPPET_DATE_NAMES, SNIPPET_MAX_CHARACTERS, SNIPPET_OPENING_SIGNS, SNIPPET_SHORT_YEAR_MODULUS, SNIPPET_TIME_FORMAT, SNIPPET_TIME_NAMES,
     SNIPPET_TRIGGER_MAX_CHARACTERS, SNIPPETS_FILE_NAME, SNIPPETS_STORE_SCHEMA_VERSION, SNIPPETS_WRITE_SUFFIX,
     USER_DATA_JSON_INDENT,
 };
@@ -63,6 +63,8 @@ impl std::error::Error for InvalidSnippet {}
 #[derive(Debug)]
 pub enum SnippetError {
     Invalid(InvalidSnippet),
+    /// Another abbreviation of the list is written so: saving would overwrite it (`SnippetStore::save`).
+    Taken(String),
     Io(io::Error),
 }
 
@@ -70,6 +72,7 @@ impl fmt::Display for SnippetError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SnippetError::Invalid(error) => error.fmt(formatter),
+            SnippetError::Taken(trigger) => write!(formatter, "Сокращение «{trigger}» уже есть в списке: чтобы изменить его, откройте его, а новое назовите иначе"),
             SnippetError::Io(error) => write!(formatter, "Файл сокращений не записан: {error}"),
         }
     }
@@ -274,9 +277,37 @@ pub struct TriggerMatch {
     pub reading: usize,
     /// Its length in characters: the last keys typed that it takes.
     pub length: usize,
-    /// It starts with a letter or a digit and is all that was typed since the last space: whether a letter stands before
-    /// it is for the field, or what the engine knows of the place, to say.
+    /// It starts with a letter or a digit, and nothing but opening brackets and quotes was typed before it since the last
+    /// space: whether a word ends right before them is for the field, or what the engine knows of the place, to say.
     pub needs_start: bool,
+}
+
+/// Where `before`, the characters that stand before an abbreviation that starts with a letter or a digit, leave it: at
+/// the start of a word (`Some(true)`: a space before it, opening brackets and quotes after the space aside), or joined
+/// to the word before by a letter, a digit or another sign (`Some(false)`: `paddr`, `ip_addr`, `my-addr`). `None` when
+/// they are opening signs only, or none: what stands before them is for whoever knows the place to say.
+#[must_use]
+pub fn starts_a_word(before: impl DoubleEndedIterator<Item = char>) -> Option<bool> {
+    before.rev().find(|character| !SNIPPET_OPENING_SIGNS.contains(character)).map(char::is_whitespace)
+}
+
+/// Whether `trigger`, ending reading `reading` after the characters `before`, is an abbreviation there: `None` if it is
+/// not, and if it is, whether what stands before those characters is still to be known (`TriggerMatch::needs_start`).
+///
+/// One that starts with a letter or a digit is found only as the window shows it, the first reading: in another layout
+/// its keys type a word of that layout (`yt` is «не»). It also starts a word (`starts_a_word`). One that starts with
+/// another sign (`;sig`, `->`) is found in each reading, after anything: its keys type no word.
+fn placed(trigger: &[char], reading: usize, before: &[char]) -> Option<bool> {
+    if !trigger.first().is_some_and(|first| first.is_alphanumeric()) {
+        return Some(false);
+    }
+    if reading > 0 {
+        return None;
+    }
+    match starts_a_word(before.iter().copied()) {
+        Some(start) => start.then_some(false),
+        None => Some(true),
+    }
 }
 
 /// Called after the list of abbreviations has changed, with the store.
@@ -376,8 +407,9 @@ impl SnippetStore {
     ///
     /// Each reading is the text typed since the last space as one layout gives it: the characters on screen, then each
     /// layout's own. An abbreviation is found as it is written, the case included. One that starts with a letter or a digit
-    /// is found only where no letter or digit stands right before it, so `addr` is no abbreviation at the end of `paddr`;
-    /// one that starts with another sign (`;sig`, `->`) is found after anything.
+    /// is found only on screen and at the start of a word, so `addr` is no abbreviation at the end of `paddr` or `ip_addr`,
+    /// and `yt` none in «не» typed in the Russian layout; one that starts with another sign (`;sig`, `->`) is found in
+    /// each reading after anything (`placed`).
     #[must_use]
     pub fn find(&self, readings: &[Vec<char>]) -> Option<TriggerMatch> {
         if !self.active() {
@@ -392,12 +424,10 @@ impl SnippetStore {
                 if !reading.ends_with(&trigger) || best.as_ref().is_some_and(|found| found.length >= length) {
                     continue;
                 }
-                let starts_word = trigger.first().is_some_and(|first| first.is_alphanumeric());
-                let before = reading.len().checked_sub(length + 1).and_then(|place| reading.get(place));
-                if starts_word && before.is_some_and(|character| character.is_alphanumeric()) {
-                    continue;
+                let before = reading.get(..reading.len() - length).unwrap_or_default();
+                if let Some(needs_start) = placed(&trigger, index, before) {
+                    best = Some(TriggerMatch { snippet: snippet.clone(), reading: index, length, needs_start });
                 }
-                best = Some(TriggerMatch { snippet: snippet.clone(), reading: index, length, needs_start: starts_word && before.is_none() });
             }
         }
         best
@@ -405,7 +435,8 @@ impl SnippetStore {
 
     /// Whether one of `readings`, each ending with the sign just typed, ends with the beginning of an abbreviation or with a
     /// whole one: `т.` begins `т.е.`, so the full stop typed after `т` is a part of it and expands nothing yet, and `->`
-    /// is all of `->`, which its own `>` does not end.
+    /// is all of `->`, which its own `>` does not end. The beginning stands where the whole would be found (`placed`), so
+    /// the full stop of `ст.` is no part of `т.е.`.
     #[must_use]
     pub fn continues(&self, readings: &[Vec<char>]) -> bool {
         if !self.active() {
@@ -413,9 +444,12 @@ impl SnippetStore {
         }
         let snippets = lock(&self.snippets);
         let triggers: Vec<Vec<char>> = snippets.iter().filter(|snippet| snippet.enabled).map(|snippet| snippet.trigger.chars().collect()).collect();
-        readings.iter().any(|reading| {
+        readings.iter().enumerate().any(|(index, reading)| {
             triggers.iter().any(|trigger| {
-                (1..=trigger.len().min(reading.len())).any(|length| reading.get(reading.len() - length..) == trigger.get(..length))
+                (1..=trigger.len().min(reading.len())).any(|length| {
+                    let place = reading.len() - length;
+                    reading.get(place..) == trigger.get(..length) && placed(trigger, index, reading.get(..place).unwrap_or_default()).is_some()
+                })
             })
         })
     }
@@ -423,29 +457,21 @@ impl SnippetStore {
     /// Keep `trigger` with `replacement`: a new abbreviation, or the one edited, whose old abbreviation was `previous`.
     ///
     /// An edited abbreviation keeps its place in the list and whether it is on, and one renamed leaves no copy under its
-    /// old name. Another abbreviation already written the same way is replaced. The list changes only when the file is
-    /// written.
+    /// old name. Another abbreviation already written the same way is never overwritten: that is refused
+    /// (`SnippetError::Taken`). The list changes only when the file is written.
     pub fn save(&self, previous: Option<&str>, trigger: &str, replacement: &str) -> Result<Snippet, SnippetError> {
         let (trigger, replacement) = validate_snippet(trigger, replacement)?;
         let mut items = lock(&self.snippets);
         let mut updated = items.clone();
         let edited = previous.map(str::trim).and_then(|previous| updated.iter().position(|item| item.trigger == previous));
+        if updated.iter().enumerate().any(|(place, item)| item.trigger == trigger && Some(place) != edited) {
+            return Err(SnippetError::Taken(trigger));
+        }
         let enabled = edited.and_then(|place| updated.get(place)).is_none_or(|item| item.enabled);
         let snippet = Snippet { trigger, replacement, enabled };
-        match edited.zip(edited.and_then(|place| updated.get_mut(place))) {
-            Some((place, slot)) => {
-                slot.clone_from(&snippet);
-                let mut index = 0;
-                updated.retain(|item| {
-                    let keep = index == place || item.trigger != snippet.trigger;
-                    index += 1;
-                    keep
-                });
-            }
-            None => match updated.iter_mut().find(|item| item.trigger == snippet.trigger) {
-                Some(slot) => slot.clone_from(&snippet),
-                None => updated.push(snippet.clone()),
-            },
+        match edited.and_then(|place| updated.get_mut(place)) {
+            Some(slot) => slot.clone_from(&snippet),
+            None => updated.push(snippet.clone()),
         }
         self.write(&updated)?;
         self.any_enabled.store(any_enabled(&updated), Ordering::Relaxed);
@@ -627,10 +653,20 @@ mod tests {
         assert_eq!((found.snippet.trigger.as_str(), found.length, found.reading, found.needs_start), ("addr", 4, 0, true));
         // Case counts: ADDR is no abbreviation.
         assert!(store.find(&[chars("ADDR")]).is_none());
-        // A letter before an abbreviation of letters makes it part of a word; a sign does not.
-        assert!(store.find(&[chars("paddr")]).is_none());
-        let quoted = store.find(&[chars("\"addr")]).unwrap();
-        assert!(!quoted.needs_start);
+        // A letter, a digit or a sign before an abbreviation of letters makes it part of a word; an opening bracket or
+        // quote where a word begins does not.
+        for joined in ["paddr", "1addr", "ip_addr", "my-addr", "x.addr", "a@addr", "a/addr", "a\\addr", "a:addr", "x(addr", "don'addr"] {
+            assert!(store.find(&[chars(joined)]).is_none(), "{joined}");
+        }
+        for opened in ["(addr", "(\"addr", "«addr", "[addr", "{addr", "„addr", "“addr", "‘addr", "'addr"] {
+            assert!(store.find(&[chars(opened)]).unwrap().needs_start, "{opened}");
+        }
+        assert!(!store.find(&[chars("x (addr")]).unwrap().needs_start);
+        assert_eq!(starts_a_word("".chars()), None);
+        assert_eq!(starts_a_word("x («".chars()), Some(true));
+        assert_eq!(starts_a_word("don'".chars()), Some(false));
+        // Only as the window shows it: its keys in another layout type another word.
+        assert!(store.find(&[chars("фввк"), chars("addr")]).is_none());
         // An abbreviation that starts with a sign is found after anything, the longest first.
         let signed = store.find(&[chars("hello;sig")]).unwrap();
         assert_eq!((signed.snippet.trigger.as_str(), signed.needs_start), (";sig", false));
@@ -639,6 +675,10 @@ mod tests {
         assert_eq!((other.reading, other.length), (1, 4));
         assert!(store.continues(&[chars("т.")]));
         assert!(store.continues(&[chars("x т.е.")]));
+        assert!(store.continues(&[chars("(т.")]));
+        // Where the whole would not be found: inside a word, or in another layout.
+        assert!(!store.continues(&[chars("ст.")]));
+        assert!(!store.continues(&[chars("n/"), chars("т.")]));
         assert!(!store.continues(&[chars("т.е..")]));
         assert!(!store.continues(&[chars("addr,"), chars("фввкб")]));
         assert!(store.continues(&[chars("фввкб"), chars("w;")]));
@@ -655,17 +695,17 @@ mod tests {
         store.save(Some("two"), "deux", "2!").unwrap();
         let triggers: Vec<String> = store.list().into_iter().map(|snippet| snippet.trigger).collect();
         assert_eq!(triggers, ["one", "deux", "three"]);
-        // Renamed onto another one: that one goes.
-        store.save(Some("deux"), "three", "3!").unwrap();
-        let listed = store.list();
-        assert_eq!(listed.len(), 2);
-        assert_eq!(listed[1], Snippet::new("three", "3!"));
+        // Renamed onto another one, or a new one under a name on the list: refused, nothing changes.
+        let taken = store.save(Some("deux"), "three", "3!").unwrap_err();
+        assert_eq!(taken.to_string(), "Сокращение «three» уже есть в списке: чтобы изменить его, откройте его, а новое назовите иначе");
+        assert!(matches!(store.save(None, " three ", "3!"), Err(SnippetError::Taken(_))));
+        assert_eq!(store.list(), [Snippet::new("one", "1"), Snippet::new("deux", "2!"), Snippet::new("three", "3")]);
         // An edit of one no longer there adds it.
         store.save(Some("gone"), "four", "4").unwrap();
-        assert_eq!(store.count(), 3);
-        // Saved again the same way, the text changes.
-        store.save(None, "four", "4!").unwrap();
-        assert_eq!(store.list()[2].replacement, "4!");
+        assert_eq!(store.count(), 4);
+        // Edited under its own name, the text changes.
+        store.save(Some("four"), "four", "4!").unwrap();
+        assert_eq!(store.list()[3].replacement, "4!");
         assert!(store.save(None, "", "x").is_err());
         assert!(!store.remove("missing").unwrap());
         assert!(store.remove("four").unwrap());

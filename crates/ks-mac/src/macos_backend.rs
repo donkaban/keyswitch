@@ -31,7 +31,7 @@ use ks_config::selection_commands::caret_steps;
 use ks_text::pystr;
 
 use crate::constants::{
-    CLIPBOARD_SNAPSHOT_MAX_BYTES, CYRILLIC_CODEPOINT_RANGE, EVENT_SCROLL_WHEEL, EVENT_TAP_DISABLED_BY_TIMEOUT, EVENT_TAP_DISABLED_BY_USER_INPUT,
+    BYTES_PER_MEBIBYTE, CLIPBOARD_SNAPSHOT_MAX_BYTES, CYRILLIC_CODEPOINT_RANGE, EVENT_SCROLL_WHEEL, EVENT_TAP_DISABLED_BY_TIMEOUT, EVENT_TAP_DISABLED_BY_USER_INPUT,
     KEYBOARD_LISTENER_START_TIMEOUT_SECONDS, KEYBOARD_LISTENER_STOP_TIMEOUT_SECONDS, LAYOUT_SWITCH_POLL_SECONDS,
     LAYOUT_SWITCH_TIMEOUT_SECONDS, MAC_ALT_KEYS, MAC_CONTROL_KEYS, MAC_DEVICE_FLAGS_MASK, MAC_MODIFIER_DEVICE_FLAGS,
     MAC_MODIFIER_SHARED_FLAGS, MAC_SCRIPT_PROBE_KEYCODE, MAC_SHIFT_KEYS, MAC_SUPER_KEYS, MAC_VK_ANSI_V, MAC_VK_BACKSPACE,
@@ -161,12 +161,13 @@ impl NativeInput {
 
 /// The pasteboard as a selection hotkey found it: each item's types and their bytes, in order.
 ///
-/// `complete` is false when a type gives no data (a promise its owner does not keep) or the pasteboard holds more than the
-/// hotkeys keep: such a pasteboard is not borrowed.
+/// `complete` is false when a type gives no data (a promise its owner does not keep), the main thread did not answer in
+/// time or the pasteboard holds more than the hotkeys keep (`oversized`): such a pasteboard is not borrowed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PasteboardContents {
     pub items: Vec<Vec<(String, Vec<u8>)>>,
     pub complete: bool,
+    pub oversized: bool,
 }
 
 /// The pasteboard calls of the selection hotkeys' paste (`macos_native::NativeMacAPI`).
@@ -1060,7 +1061,15 @@ impl Inner {
         let Some(board) = self.api.pasteboard() else {
             return Err(not_expanded("Буфер обмена недоступен"));
         };
+        // The snapshot is taken for every text, a line too: a keyboard event's own text may be ignored by the program that
+        // gets it (`CGEventKeyboardSetUnicodeString` in CGEvent.h), so the text is pasted, and the pasteboard comes back.
         let saved = board.read_pasteboard(CLIPBOARD_SNAPSHOT_MAX_BYTES);
+        if saved.oversized {
+            return Err(not_expanded(format!(
+                "В буфере обмена больше {} МиБ, а текст сокращения вставляется через буфер, и такой буфер потом не вернуть: скопируйте что-нибудь поменьше",
+                CLIPBOARD_SNAPSHOT_MAX_BYTES / BYTES_PER_MEBIBYTE
+            )));
+        }
         if !saved.complete {
             return Err(not_expanded("Буфер обмена не вернуть таким, как он есть, поэтому текст не вставлен"));
         }
