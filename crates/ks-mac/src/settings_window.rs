@@ -743,7 +743,7 @@ fn action(tag: isize) {
             // The panel runs modally: the window is not borrowed meanwhile.
             let Some(chosen) = choose_sound_file("Выберите звуковой файл для сигнала исправления") else { return };
             let Some(settings) = with_ui(|ui| ui.services.settings.clone()) else { return };
-            if let Err(error) = settings.set(GENERAL_SOUND_FILE.path(), json!(chosen), true) {
+            if let Err(error) = settings.write(GENERAL_SOUND_FILE, chosen, true) {
                 show_error(&format!("Настройка не сохранена: {error}"));
             }
         }

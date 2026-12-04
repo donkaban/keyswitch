@@ -1219,7 +1219,7 @@ impl Ui {
                 // The dialog gives a full path to a file it has just shown; its length or its kind can stand in the way.
                 if let Some(problem) = windows_sound_file_problem(&chosen, &sound_file_head) {
                     w32::message_box(self.window, "Звуковой файл", &problem, MessageKind::Error);
-                } else if let Err(error) = self.settings().set(GENERAL_SOUND_FILE.path(), json!(chosen), true) {
+                } else if let Err(error) = self.settings().write(GENERAL_SOUND_FILE, chosen, true) {
                     logsetup::warning(LOGGER, &format!("Не удалось сохранить настройку {}: {error}", GENERAL_SOUND_FILE.path()));
                 }
             }

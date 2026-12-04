@@ -512,7 +512,7 @@ pub fn preview_sound() {
 /// Stores the file of the correction sound; an empty one is the desktop's sound.
 pub fn set_sound_file(path: &str) {
     with_app(|app| {
-        let _ = app.settings().set(GENERAL_SOUND_FILE.path(), json!(path), true);
+        let _ = app.settings().write(GENERAL_SOUND_FILE, path.to_owned(), true);
     });
 }
 
