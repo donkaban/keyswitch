@@ -664,7 +664,27 @@ fn put_text_now(text_value: &str) -> Option<i64> {
     })
 }
 
+/// The pasteboard's plain text and its length in UTF-16 units (`NSString` `length`); a text longer than `limit_units` is
+/// not copied out.
+fn pasteboard_text_now(limit_units: usize) -> (String, usize) {
+    objc2::rc::autoreleasepool(|_| {
+        // SAFETY: messages to the shared pasteboard; the string is copied before the pool drains.
+        unsafe {
+            let text: Id = msg_send![general_pasteboard(), stringForType: string("public.utf8-plain-text")];
+            if text.is_null() {
+                return (String::new(), 0);
+            }
+            let length: usize = msg_send![text, length];
+            if length > limit_units { (String::new(), length) } else { (text_of(text), length) }
+        }
+    })
+}
+
 impl MacPasteboardAPI for NativeMacAPI {
+    fn pasteboard_text(&self, limit_units: usize) -> Option<(String, usize)> {
+        MAIN_THREAD.call(move || Some(pasteboard_text_now(limit_units)), None, SELECTION_CLIPBOARD_TIMEOUT_SECONDS)
+    }
+
     fn pasteboard_change_count(&self) -> i64 {
         MAIN_THREAD.call(change_count, -1, SELECTION_CLIPBOARD_TIMEOUT_SECONDS)
     }

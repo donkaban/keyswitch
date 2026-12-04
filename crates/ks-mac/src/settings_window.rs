@@ -11,14 +11,14 @@ use ks_engine::LearningPrompt;
 use ks_engine::engine::{Hotkey, single_key_conflict};
 use ks_engine::rule_editor::{RuleDraft, build_rule, draft_from_prompt, layout_hint, prompt_word_line};
 use ks_ui::hints::{HintView, Place};
-use ks_ui::windows_ui_model::{hotkey_problem_text, is_hotkey_setting, settings_window_title, SNIPPET_TEMPLATE_HINT, SettingSpec, truthy, ControlKind, control_text, choice_value, parse_number, status_line, string_list, history_row, learning_count_text, rule_row, snippet_count_text, snippet_row, snippet_settings, catalog_label, autocorrection_settings, trigger_settings, application_settings, manual_switch_settings, hotkey_settings, system_settings, diagnostic_settings, rule_settings, update_view};
+use ks_ui::windows_ui_model::{hotkey_problem_text, is_hotkey_setting, settings_window_title, snippet_template_hint, SettingSpec, truthy, ControlKind, control_text, choice_value, parse_number, status_line, string_list, history_row, learning_count_text, rule_row, snippet_count_text, snippet_row, snippet_settings, catalog_label, autocorrection_settings, trigger_settings, application_settings, manual_switch_settings, hotkey_settings, system_settings, diagnostic_settings, rule_settings, update_view};
 use ks_updates::UpdateSnapshot;
 use objc2::encode::{Encode, Encoding, RefEncode};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
 use serde_json::{Value, json};
 
-use crate::constants::{BOX_TITLE_NONE, BOX_TYPE_CUSTOM, HINT_CARD_CORNER_POINTS, HINT_MARKER_BORDER_POINTS, HINT_MARKER_CORNER_POINTS, HINT_MARKER_INSET_POINTS, WINDOW_ORDER_BELOW};
+use crate::constants::{ALERT_FIRST_BUTTON_RETURN, BOX_TITLE_NONE, BOX_TYPE_CUSTOM, HINT_CARD_CORNER_POINTS, HINT_MARKER_BORDER_POINTS, HINT_MARKER_CORNER_POINTS, HINT_MARKER_INSET_POINTS, WINDOW_ORDER_BELOW};
 use crate::desktop_app::{self, Services, awaiting_permission, quit};
 use crate::hint_panel::{card_view, hint_target};
 use crate::hint_place::{page_slot, settings_page};
@@ -517,7 +517,7 @@ impl Ui {
             text_of(value)
         });
         let replacement = area_text(self.snippet_replacement);
-        match self.services.engine.snippets.upsert(&trigger, &replacement, true) {
+        match self.services.engine.snippets.save(None, &trigger, &replacement) {
             Ok(_) => {
                 objc2::rc::autoreleasepool(|_| {
                     // SAFETY: message on the main thread to a live text field of this window.
@@ -538,9 +538,15 @@ impl Ui {
             let value: Id = unsafe { msg_send![self.snippet_trigger, stringValue] };
             text_of(value)
         });
-        if !trigger.trim().is_empty() {
-            let _ = self.services.engine.snippets.remove(&trigger);
-            self.refresh_snippets();
+        if trigger.trim().is_empty() {
+            return;
+        }
+        let removed = self.services.engine.snippets.remove(&trigger);
+        self.refresh_snippets();
+        match removed {
+            Ok(true) => {}
+            Ok(false) => alert_later(format!("Сокращения «{}» нет в списке", trigger.trim())),
+            Err(error) => alert_later(error.to_string()),
         }
     }
 
@@ -756,10 +762,15 @@ fn action(tag: isize) {
         }
         ACTION_ADD_RULE => rule_editor(None),
         ACTION_CLEAR_RULES => {
-            with_ui(|ui| {
-                let _ = ui.services.learning.clear();
-                ui.refresh_rules();
-            });
+            if confirm("Удалить все правила", "Удалить все правила переключения? Отменить это нельзя.") {
+                with_ui(|ui| {
+                    let cleared = ui.services.learning.clear();
+                    ui.refresh_rules();
+                    if let Err(error) = cleared {
+                        alert_later(format!("Правила не удалены: {error}"));
+                    }
+                });
+            }
         }
         ACTION_SAVE_SNIPPET => {
             with_ui(|ui| ui.save_snippet());
@@ -768,10 +779,15 @@ fn action(tag: isize) {
             with_ui(|ui| ui.remove_snippet());
         }
         ACTION_CLEAR_SNIPPETS => {
-            with_ui(|ui| {
-                let _ = ui.services.engine.snippets.clear();
-                ui.refresh_snippets();
-            });
+            if confirm("Удалить все сокращения", "Удалить все текстовые сокращения? Отменить это нельзя.") {
+                with_ui(|ui| {
+                    let cleared = ui.services.engine.snippets.clear();
+                    ui.refresh_snippets();
+                    if let Err(error) = cleared {
+                        alert_later(error.to_string());
+                    }
+                });
+            }
         }
         ACTION_OPEN_LOGS => {
             let _ = open_path(&data_dir().display().to_string());
@@ -947,7 +963,7 @@ fn build_page(ui: &mut Ui, identifier: &str, page: Id) -> f64 {
             button(page, target, "Удалить все", ACTION_CLEAR_RULES, MARGIN + 150.0, y, 140.0);
             y += 40.0;
             y = ui.add_specs(page, &rule_settings(), y);
-            y = ui.add_specs(page, &snippet_settings(), y);
+            y = ui.add_specs(page, &snippet_settings(true, true), y);
             y += label(page, "Сокращения (расширитель текста)", y, false) + 4.0;
             ui.snippets = text_area(page, y, 100.0, false);
             y += 110.0;
@@ -966,7 +982,7 @@ fn build_page(ui: &mut Ui, identifier: &str, page: Id) -> f64 {
             y += 34.0;
             ui.snippet_replacement = text_area(page, y, 80.0, true);
             y += 86.0;
-            y += label(page, SNIPPET_TEMPLATE_HINT, y, true) + 12.0;
+            y += label(page, &snippet_template_hint(true), y, true) + 12.0;
             y = ui.add_specs(page, &diagnostic_settings(), y);
             button(page, target, "Открыть папку журнала", ACTION_OPEN_LOGS, MARGIN, y, 200.0);
             button(page, target, "Сбросить настройки", ACTION_RESET_SETTINGS, MARGIN + 210.0, y, 180.0);
@@ -1149,6 +1165,23 @@ pub fn show_error(message: &str) {
     alert("KeySwitch", message);
 }
 
+/// An alert with OK and Отмена; whether OK was pressed (`NSAlertFirstButtonReturn`).
+fn confirm(title: &str, message: &str) -> bool {
+    objc2::rc::autoreleasepool(|_| {
+        // SAFETY: an alert run modally on the main thread.
+        unsafe {
+            let alert: Id = msg_send![class!(NSAlert), new];
+            let _: () = msg_send![alert, setMessageText: string(title)];
+            let _: () = msg_send![alert, setInformativeText: string(message)];
+            let _: Id = msg_send![alert, addButtonWithTitle: string("OK")];
+            let _: Id = msg_send![alert, addButtonWithTitle: string("Отмена")];
+            let answer: isize = msg_send![alert, runModal];
+            let _: () = msg_send![alert, release];
+            answer == ALERT_FIRST_BUTTON_RETURN
+        }
+    })
+}
+
 fn alert(title: &str, message: &str) {
     objc2::rc::autoreleasepool(|_| {
         // SAFETY: an alert run modally on the main thread.
@@ -1237,7 +1270,7 @@ pub fn rule_editor(prompt: Option<&LearningPrompt>) {
             let _: () = msg_send![application, activateIgnoringOtherApps: true];
             let answer: isize = msg_send![alert, runModal];
             // NSAlertFirstButtonReturn.
-            if answer == 1000 {
+            if answer == ALERT_FIRST_BUTTON_RETURN {
                 let pattern: Id = msg_send![field, stringValue];
                 draft.pattern = text_of(pattern);
                 let index: isize = msg_send![condition, indexOfSelectedItem];

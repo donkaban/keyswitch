@@ -1,191 +1,318 @@
-//! Text expander integration tests through the engine and deferred loader.
+//! The text expander through the engine: an abbreviation typed and ended by a space, a sign, Enter or Tab is replaced
+//! with its text; what is typed otherwise goes on as it did without abbreviations.
+#![cfg(any(not(debug_assertions), coverage))]
 
 use std::sync::Arc;
 
 use ks_backend::KeyEvent;
-use ks_config::constants::{DETECTION_CONTEXT_READ_FIELD, DETECTION_CORRECT_ON_SPACE, ENABLED, GENERAL_SNIPPETS};
+use ks_backend::constants::SHIFT_MASK;
+use ks_config::constants::{DETECTION_CONTEXT_READ_FIELD, ENABLED, GENERAL_SNIPPETS};
 use ks_config::logsetup::{LocalTime, set_local_clock};
 use ks_config::snippets::SnippetStore;
 use ks_engine::engine::KeySwitchEngine;
 use ks_engine::engine_loader::{Build, DeferredEngine, Post};
-use ks_replay::harness::{Bundle, KEYS, Session};
+use ks_replay::harness::{Bundle, KEYS, PAUSE_KEYCODE, Session};
 
 fn fixed_clock() -> LocalTime {
     LocalTime { year: 2026, month: 12, day: 2, hour: 14, minute: 35, second: 9, millisecond: 0 }
 }
 
-fn char_event(character: char, group: i32) -> KeyEvent {
-    let slot = usize::try_from(group).expect("non-negative group");
-    let key = KEYS
-        .iter()
-        .find(|k| k.characters[slot] == character)
-        .unwrap_or_else(|| KEYS.iter().find(|k| k.characters.contains(&character)).expect("known test key"));
+/// The key that types `character` in one of the layouts, pressed in the layout the window is in: the window shows that
+/// layout's character of the key.
+fn key(session: &Session, character: char) -> KeyEvent {
+    let key = KEYS.iter().find(|key| key.characters.contains(&character)).unwrap_or_else(|| panic!("no key types {character:?}"));
+    let group = session.backend.group();
+    let shown = key.characters[usize::try_from(group).expect("a layout")];
     KeyEvent {
         pressed: true,
         keycode: key.keycode,
-        key_name: key.characters[0].to_string(),
-        character: character.to_string(),
-        characters: key.characters.iter().map(char::to_string).collect(),
+        key_name: if character == ' ' { "space".to_owned() } else { character.to_string() },
+        character: shown.to_string(),
+        characters: key.strings(),
         group,
-        state: if key.shift { ks_backend::constants::SHIFT_MASK } else { 0 },
+        state: if key.shift { SHIFT_MASK } else { 0 },
         window: 1,
         ..KeyEvent::default()
     }
 }
 
-fn type_raw(session: &mut Session, text: &str, group: i32) {
-    for ch in text.chars() {
-        session.tap(char_event(ch, group));
+/// Each character pressed by its key in the layout the window is in.
+fn strike(session: &mut Session, text: &str) {
+    for character in text.chars() {
+        let event = key(session, character);
+        session.tap(event);
     }
 }
 
-fn space_event(group: i32) -> KeyEvent {
-    KeyEvent {
-        pressed: true,
-        keycode: 65,
-        key_name: "space".to_owned(),
-        character: " ".to_owned(),
-        characters: vec![" ".to_owned(), " ".to_owned()],
-        group,
-        window: 1,
-        ..KeyEvent::default()
+/// Each character typed as it is written: the window goes to the layout that has it first.
+fn type_text(session: &mut Session, text: &str) {
+    for character in text.chars() {
+        let group = KEYS.iter().find_map(|key| key.characters.iter().position(|typed| *typed == character)).expect("a key");
+        if character != ' ' && usize::try_from(session.backend.group()).ok() != Some(group) {
+            session.select_layout(i32::try_from(group).expect("two layouts"));
+        }
+        strike(session, &character.to_string());
     }
 }
 
-fn deferred_enter(group: i32) -> KeyEvent {
-    KeyEvent {
-        pressed: true,
-        keycode: 36,
-        key_name: "Return".to_owned(),
-        character: "\n".to_owned(),
-        characters: vec!["\n".to_owned(), "\n".to_owned()],
-        group,
-        deferred: true,
-        window: 1,
-        ..KeyEvent::default()
-    }
+/// Enter as a hook that keeps it back gives it: pressed and let go.
+fn enter(session: &mut Session, name: &str) {
+    let down = KeyEvent { pressed: true, keycode: 36, key_name: name.to_owned(), character: "\r".to_owned(), characters: vec!["\r".to_owned(), "\r".to_owned()], group: session.backend.group(), deferred: true, window: 1, ..KeyEvent::default() };
+    session.backend.watch_enter(down.clone());
+    session.handle(down.clone());
+    session.handle(KeyEvent { pressed: false, ..down });
 }
 
-fn editor_text(session: &Session) -> String {
+fn shown(session: &Session) -> String {
     session.backend.text().into_iter().collect()
 }
 
+fn status(session: &Session) -> (String, String) {
+    let snapshot = session.core.shared.snapshot();
+    (snapshot.last_action, snapshot.last_error)
+}
+
+fn store(entries: &[(&str, &str)]) -> Arc<SnippetStore> {
+    let store = Arc::new(SnippetStore::in_memory());
+    for (trigger, text) in entries {
+        store.save(None, trigger, text).expect("a valid abbreviation");
+    }
+    store
+}
+
+/// A field of an editor in layout `group`, with these abbreviations.
+fn field(bundle: &mut Bundle, snippets: &Arc<SnippetStore>, group: i32) -> Session {
+    let mut session = bundle.session("editor", group, Vec::new());
+    session.core.snippets = snippets.clone();
+    session
+}
+
+/// The undo hotkey, pressed and let go.
+fn undo(session: &mut Session) {
+    session.core.schedule_undo_hotkey(i64::from(PAUSE_KEYCODE));
+    session.handle(KeyEvent { pressed: false, keycode: PAUSE_KEYCODE, key_name: "Pause".to_owned(), ..KeyEvent::default() });
+    session.idle(1.0);
+}
+
 #[test]
-fn snippets_expand_multiline_dates_clipboard_prefixes_and_respect_guards() {
+fn an_abbreviation_becomes_its_lines_its_date_and_the_clipboard() {
     set_local_clock(fixed_clock);
     let mut bundle = Bundle::load(None);
-    let snippets = Arc::new(SnippetStore::in_memory());
-    snippets.upsert(";sig", "С уважением,\nКоманда ({date:YYYY-MM-DD})", true).unwrap();
-    snippets.upsert("!clip", "Буфер: {clipboard} [{time}]", true).unwrap();
-    snippets.upsert("..dt", "{datetime}", true).unwrap();
-    snippets.upsert("!!ok", "Готово", true).unwrap();
-    snippets.upsert("greet", "Добрый день!", true).unwrap();
-
-    let mut session = bundle.session("editor", 0, Vec::new());
-    session.core.snippets = snippets.clone();
-    session.backend.set_clipboard(Some("строка 1\r\nстрока 2"));
-
-    // Multi-line + formatted date with `;` prefix trigger.
-    type_raw(&mut session, ";sig", 0);
-    session.tap(space_event(0));
-    assert_eq!(editor_text(&session), "С уважением,\nКоманда (2026-12-02) ");
-    assert!(session.core.shared.snapshot().last_action.contains(";sig"));
-
-    // Punctuation prefix `!` (non-layout-dependent) + clipboard + time.
-    type_raw(&mut session, "!clip", 0);
-    session.tap(space_event(0));
-    assert!(editor_text(&session).ends_with("Буфер: строка 1\nстрока 2 [14:35] "));
-
-    // Double-dot prefix `..dt` (ambiguous dot key continued by snippet prefix) + deferred Enter.
-    let ret_down = deferred_enter(0);
-    let ret_up = KeyEvent { pressed: false, ..ret_down.clone() };
-    session.backend.watch_enter(ret_down.clone());
-    type_raw(&mut session, "..dt", 0);
-    session.handle(ret_down);
-    session.handle(ret_up);
-    let submitted = session.backend.stop_watching_enter().expect("Enter delivered once after expansion");
-    assert!(submitted.ends_with("02.12.2026 14:35"));
-    assert!(editor_text(&session).is_empty());
-
-    // Trigger after opening parenthesis and multi-punctuation trigger `!!ok`.
-    type_raw(&mut session, "(greet", 0);
-    session.tap(space_event(0));
-    assert_eq!(editor_text(&session), "(Добрый день! ");
-
-    type_raw(&mut session, "!!ok", 0);
-    session.tap(space_event(0));
-    assert!(editor_text(&session).ends_with("Готово "));
-
-    // Plain unmatched word ending in ambiguous punctuation keeps normal boundary handling,
-    // and regular layout conversion continues working alongside snippets.
-    type_raw(&mut session, "hello.", 0);
-    assert!(editor_text(&session).ends_with("hello."));
-    session.tap(space_event(0));
-    type_raw(&mut session, "ghbdtn", 0);
-    session.tap(space_event(0));
-    assert!(editor_text(&session).ends_with("привет "));
-    session.select_layout(0);
-
-    // Boundary key with empty character skips snippet prefix lookup cleanly.
-    session.tap(KeyEvent { pressed: true, keycode: 65, key_name: "space".to_owned(), group: 0, window: 1, ..KeyEvent::default() });
-
-    // Disabled snippets, disabled engine, disabled space trigger, and unknown caret leave trigger untouched.
-    session.core.settings.write(GENERAL_SNIPPETS, false, false).unwrap();
-    type_raw(&mut session, "!clip", 0);
-    session.tap(space_event(0));
-    assert!(editor_text(&session).ends_with("!clip "));
-    session.core.settings.write(GENERAL_SNIPPETS, true, false).unwrap();
-
-    session.core.settings.write(ENABLED, false, false).unwrap();
-    type_raw(&mut session, "greet", 0);
-    session.tap(space_event(0));
-    assert!(editor_text(&session).ends_with("greet "));
-    session.core.settings.write(ENABLED, true, false).unwrap();
-
-    session.core.settings.write(DETECTION_CORRECT_ON_SPACE, false, false).unwrap();
-    type_raw(&mut session, "greet", 0);
-    session.tap(space_event(0));
-    assert!(editor_text(&session).ends_with("greet "));
-    session.core.settings.write(DETECTION_CORRECT_ON_SPACE, true, false).unwrap();
-
-    // Without field reading, snippets still expand normally unless caret moved.
-    session.core.settings.write(DETECTION_CONTEXT_READ_FIELD, false, false).unwrap();
-    type_raw(&mut session, "greet", 0);
-    session.tap(space_event(0));
-    assert!(editor_text(&session).ends_with("Добрый день! "));
-    session.tap_named("Left");
-    type_raw(&mut session, "greet", 0);
-    session.tap(space_event(0));
-    session.core.settings.write(DETECTION_CONTEXT_READ_FIELD, true, false).unwrap();
+    let snippets = store(&[(";sig", "С уважением,\nКоманда ({date:YYYY-MM-DD})"), ("!clip", "Буфер: {clipboard} [{time}]"), ("..dt", "{datetime}")]);
+    let mut session = field(&mut bundle, &snippets, 0);
+    strike(&mut session, ";sig ");
+    assert_eq!(shown(&session), "С уважением,\nКоманда (2026-12-02) ");
+    assert_eq!(status(&session), ("Сокращение раскрыто".to_owned(), String::new()));
+    assert_eq!(session.core.shared.correction_count(), 0, "no correction counted");
+    // The clipboard is put in as text, its line ends as LF; a sign that begins an abbreviation is a part of it.
+    session.backend.set_clipboard(Some("строка 1\r\nстрока 2\u{1b}"));
+    strike(&mut session, "!clip ");
+    assert!(shown(&session).ends_with("Буфер: строка 1\nстрока 2 [14:35] "), "{}", shown(&session));
+    let kinds: Vec<&str> = session.backend.corrections().iter().map(|correction| correction.kind).collect();
+    assert_eq!(kinds, ["snippet", "snippet_paste"], "a text with the clipboard's is pasted, never typed");
+    // At an Enter kept back the text goes in first, then the Enter.
+    strike(&mut session, "..dt");
+    enter(&mut session, "Return");
+    let submitted = session.backend.stop_watching_enter().expect("the Enter goes on after the text");
+    assert!(submitted.ends_with("02.12.2026 14:35"), "{submitted}");
     bundle.give_back(session);
 
-    // Password/sensitive field blocks expansion even when sensitivity flips right before boundary.
-    let mut sensitive_session = bundle.session("editor", 0, Vec::new());
-    sensitive_session.core.snippets = snippets.clone();
-    sensitive_session.core.settings.write(DETECTION_CONTEXT_READ_FIELD, true, false).unwrap();
-    type_raw(&mut sensitive_session, ";sig", 0);
-    sensitive_session.backend.set_sensitive(true);
-    sensitive_session.tap(space_event(0));
-    assert_eq!(editor_text(&sensitive_session), ";sig ");
-    bundle.give_back(sensitive_session);
+    // `;sig` typed with the Russian layout on reads `жышп` on screen and is found all the same.
+    let mut russian = field(&mut bundle, &snippets, 1);
+    strike(&mut russian, ";sig ");
+    assert_eq!(shown(&russian), "С уважением,\nКоманда (2026-12-02) ");
+    bundle.give_back(russian);
+    bundle.clean();
+}
 
-    // Excluded application blocks expansion.
-    let mut excluded_session = bundle.session("keepassxc", 0, Vec::new());
-    excluded_session.core.snippets = snippets.clone();
-    type_raw(&mut excluded_session, ";sig", 0);
-    excluded_session.tap(space_event(0));
-    assert_eq!(editor_text(&excluded_session), ";sig ");
-    bundle.give_back(excluded_session);
+#[test]
+fn an_abbreviation_is_found_as_written_and_never_inside_a_word() {
+    let mut bundle = Bundle::load(None);
+    let snippets = store(&[("addr", "Москва"), ("->", "→")]);
+    let mut session = field(&mut bundle, &snippets, 0);
+    strike(&mut session, "ADDR paddr ");
+    assert_eq!(shown(&session), "ADDR paddr ", "another case, or letters before it");
+    strike(&mut session, "(addr,");
+    assert_eq!(shown(&session), "ADDR paddr (Москва,", "a sign before it and the sign that ends it stay");
+    strike(&mut session, " x->y ->");
+    session.tap(key(&session, ' '));
+    assert_eq!(shown(&session), "ADDR paddr (Москва, x->y → ", "signs end it only where it is whole");
+    bundle.give_back(session);
 
-    // KeySwitchEngine::with_snippets & DeferredEngine::with_snippets wire the shared store.
+    // After a click nothing says what stands before the caret: the field does.
+    let mut clicked = field(&mut bundle, &snippets, 0);
+    clicked.backend.set_text("ip".chars().collect());
+    clicked.backend.set_caret(2);
+    clicked.pointer();
+    strike(&mut clicked, "addr ");
+    assert_eq!(shown(&clicked), "ipaddr ", "letters before it in the field");
+    clicked.pointer();
+    clicked.core.settings.write(DETECTION_CONTEXT_READ_FIELD, false, false).expect("in memory");
+    strike(&mut clicked, "addr ");
+    assert_eq!(shown(&clicked), "ipaddr addr ", "a field not read after a click says nothing");
+    strike(&mut clicked, "addr ");
+    assert_eq!(shown(&clicked), "ipaddr addr Москва ", "after a space typed it is known");
+    bundle.give_back(clicked);
+    bundle.clean();
+}
+
+#[test]
+fn signs_of_an_abbreviation_end_words_as_they_did_without_it() {
+    let mut bundle = Bundle::load(None);
+    let typed = "n/l/ yfghbvth n/t/ ";
+    let mut plain = bundle.session("editor", 0, Vec::new());
+    plain.select_layout(1);
+    strike(&mut plain, typed);
+    let without = shown(&plain);
+    bundle.give_back(plain);
+    let snippets = store(&[("т.е.", "то есть")]);
+    let mut session = field(&mut bundle, &snippets, 1);
+    strike(&mut session, typed);
+    assert_eq!(without, "т.д. например т.е. ");
+    assert_eq!(shown(&session), "т.д. например то есть ");
+    bundle.give_back(session);
+    bundle.clean();
+}
+
+#[test]
+fn an_expansion_is_no_correction_to_undo() {
+    let mut bundle = Bundle::load(None);
+    let snippets = store(&[(";sig", "Подпись")]);
+    let mut session = field(&mut bundle, &snippets, 0);
+    type_text(&mut session, "ghbdtn ");
+    session.idle(1.0);
+    assert_eq!(shown(&session), "привет ");
+    session.select_layout(0);
+    strike(&mut session, ";sig ");
+    assert_eq!(shown(&session), "привет Подпись ");
+    undo(&mut session);
+    assert_eq!(shown(&session), "привет Подпись ", "the undo hotkey takes nothing back");
+    bundle.give_back(session);
+    bundle.clean();
+}
+
+#[test]
+fn nothing_is_replaced_where_the_field_or_the_window_says_no() {
+    let mut bundle = Bundle::load(None);
+    let snippets = store(&[("addr", "Москва"), ("!clip", "{clipboard}"), ("!big", &format!("{{clipboard}}{}", "a".repeat(4085)))]);
+    let mut session = field(&mut bundle, &snippets, 0);
+    // The field shows other text than the keys typed (an editor's own completion).
+    strike(&mut session, "addr");
+    session.backend.set_text("adds".chars().collect());
+    session.tap(key(&session, ' '));
+    assert_eq!(shown(&session), "adds ");
+    // A password field.
+    session.backend.set_sensitive(true);
+    strike(&mut session, "addr ");
+    assert_eq!(shown(&session), "adds addr ");
+    // Another field, clicked into: what stands before the caret is read there.
+    session.backend.set_sensitive(false);
+    session.pointer();
+    // KeySwitch's own window, but for its test field.
+    session.backend.set_own(true);
+    strike(&mut session, "addr ");
+    assert_eq!(shown(&session), "adds addr addr ");
+    session.core.shared.set_test_field_focused(true);
+    strike(&mut session, "addr ");
+    assert_eq!(shown(&session), "adds addr addr Москва ");
+    session.core.shared.set_test_field_focused(false);
+    session.backend.set_own(false);
+    // Turned off, as a whole or for abbreviations.
+    for setting in [ENABLED, GENERAL_SNIPPETS] {
+        session.core.settings.write(setting, false, false).expect("in memory");
+        strike(&mut session, "addr ");
+        session.core.settings.write(setting, true, false).expect("in memory");
+    }
+    assert!(shown(&session).ends_with("Москва addr addr "));
+    // A clipboard that cannot be read, or holds too much: the abbreviation stays, and the user is told.
+    session.backend.set_clipboard(None);
+    strike(&mut session, "!clip ");
+    assert!(shown(&session).ends_with("!clip "));
+    assert_eq!(status(&session), ("Сокращение не раскрыто".to_owned(), "the clipboard cannot be read".to_owned()));
+    session.backend.set_clipboard(Some(&"x".repeat(5000)));
+    strike(&mut session, "!clip ");
+    assert_eq!(status(&session).1, "the clipboard holds more");
+    session.backend.set_clipboard(Some("twelve chars"));
+    strike(&mut session, "!big ");
+    assert!(shown(&session).ends_with("!big "));
+    assert_eq!(status(&session).1, "Текст сокращения длиннее 4096 символов");
+    bundle.give_back(session);
+
+    let mut excluded = bundle.session("keepassxc", 0, Vec::new());
+    excluded.core.snippets = snippets.clone();
+    strike(&mut excluded, "addr ");
+    assert_eq!(shown(&excluded), "addr ", "a program the user excluded");
+    bundle.give_back(excluded);
+    bundle.clean();
+}
+
+#[test]
+fn keys_typed_before_the_boundary_came_up_follow_the_text_and_a_failure_leaves_it_as_typed() {
+    let mut bundle = Bundle::load(None);
+    let snippets = store(&[("addr", "Москва")]);
+    let mut session = field(&mut bundle, &snippets, 0);
+    strike(&mut session, "addr");
+    let space = key(&session, ' ');
+    let next = key(&session, 'x');
+    for event in [&space, &next] {
+        session.backend.type_key(event);
+        session.handle(event.clone());
+    }
+    for event in [space, next] {
+        session.handle(KeyEvent { pressed: false, ..event });
+    }
+    assert_eq!(shown(&session), "Москва x");
+    // The editor refuses (a terminal and a text of several lines), or is gone: nothing changes, and the user is told.
+    strike(&mut session, " ");
+    session.backend.refuse_expansion(Some("Многострочный текст в терминал не вставляется"));
+    strike(&mut session, "addr ");
+    assert_eq!(shown(&session), "Москва x addr ");
+    assert_eq!(status(&session), ("Сокращение не раскрыто".to_owned(), "Многострочный текст в терминал не вставляется".to_owned()));
+    session.backend.refuse_expansion(None);
+    session.recovers = true;
+    session.backend.set_failing(true);
+    strike(&mut session, "addr ");
+    assert_eq!(shown(&session), "Москва x addr addr ");
+    session.backend.set_failing(false);
+    session.pointer();
+    // Backspace takes a key back, a shortcut and a move of the caret leave nothing known before it.
+    strike(&mut session, "addx");
+    session.tap_named("BackSpace");
+    strike(&mut session, "r ");
+    assert!(shown(&session).ends_with("addr Москва "), "{}", shown(&session));
+    bundle.give_back(session);
+    bundle.clean();
+}
+
+#[test]
+fn a_word_that_waits_for_the_next_is_decided_before_the_abbreviation() {
+    let mut bundle = Bundle::load(None);
+    let snippets = store(&[(";sig", "Подпись")]);
+    let mut session = field(&mut bundle, &snippets, 0);
+    strike(&mut session, "jr ;sig ");
+    assert_eq!(shown(&session), "ок Подпись ");
+    bundle.give_back(session);
+    bundle.clean();
+}
+
+#[test]
+fn the_store_is_given_to_the_engine_and_the_hook_keeps_enter_back_for_it() {
+    let mut bundle = Bundle::load(None);
+    let snippets = Arc::new(SnippetStore::in_memory());
     let wired = bundle.session("editor", 0, Vec::new());
+    wired.core.settings.set("detection.correct_on_enter", false.into(), false).expect("in memory");
     let learning = wired.core.learning.clone();
+    let shared = wired.core.shared.clone();
+    let enter = KeyEvent { pressed: true, keycode: 36, key_name: "Return".to_owned(), ..KeyEvent::default() };
     let engine = KeySwitchEngine::of(wired.core).with_snippets(snippets.clone());
-    assert_eq!(engine.snippets.count(), snippets.count());
+    assert_eq!(shared.consumes_key(&enter), ks_backend::KeyDisposition::Pass, "no abbreviation, no correction at Enter");
+    snippets.save(None, "addr", "Москва").expect("valid");
+    assert_eq!(shared.consumes_key(&enter), ks_backend::KeyDisposition::Defer, "kept back for the abbreviation");
+    assert_eq!(engine.snippets.count(), 1);
     let build: Build = Box::new(move || Ok(engine));
     let post: Post = Arc::new(|work| work());
     let deferred = DeferredEngine::with_snippets(build, learning, snippets.clone(), true, post, false);
-    assert_eq!(deferred.snippets.count(), 5);
+    assert_eq!(deferred.snippets.count(), 1);
     deferred.stop();
     bundle.clean();
 }

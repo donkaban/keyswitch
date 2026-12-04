@@ -13,7 +13,7 @@ use ks_config::constants::{
 use ks_config::history::HistoryEntry;
 use ks_config::learning::LearnedRule;
 use ks_config::logsetup::LogStatus;
-use ks_config::snippets::Snippet;
+use ks_config::snippets::{Snippet, normalize_newlines};
 use ks_context::constants::PREFIX_MAX_CHARACTERS;
 use ks_context::typo_correction::{
     CORRECT_TYPOS_ENGLISH_DESCRIPTION, CORRECT_TYPOS_ENGLISH_TITLE, CORRECT_TYPOS_TITLE, correct_typos_description,
@@ -35,7 +35,7 @@ use serde_json::{Map, Value, json};
 use crate::tray_model::AUTO_SWITCH_LABEL;
 use crate::constants::{
     CONFIDENCE_SETTING_STEP, CONVERT_HOTKEY_NAME, HISTORY_LIMIT_SETTING_MAX, HISTORY_LIMIT_SETTING_MIN, HISTORY_LIMIT_SETTING_STEP,
-    NUMBER_DISPLAY_DECIMAL_PLACES, PAUSE_DELAY_SETTING_STEP_SECONDS, UPDATE_CHECK_INTERVAL_MS,
+    NUMBER_DISPLAY_DECIMAL_PLACES, PAUSE_DELAY_SETTING_STEP_SECONDS, SNIPPET_PREVIEW_MAX_CHARACTERS, UPDATE_CHECK_INTERVAL_MS,
 };
 
 /// The titles of the pages the hints name (`hints`); the GTK window's pages have the same titles, and the macOS window
@@ -502,17 +502,37 @@ pub fn update_settings() -> Vec<SettingSpec> {
     ]
 }
 
-/// Hint shown next to the snippet template field explaining supported placeholders.
-pub const SNIPPET_TEMPLATE_HINT: &str =
-    "Подстановки: {date} (ДД.ММ.ГГГГ), {date:YYYY-MM-DD}, {time}, {datetime}, {clipboard}. Перенос строки — Enter.";
-
-/// Shown with the text expander snippets list.
+/// What the text of an abbreviation may hold, shown under its field (`ks_config::snippets::render_snippet`). `pastes`: the
+/// backend can paste through the clipboard; a Wayland session cannot reach it, and refuses what only a paste puts in.
 #[must_use]
-pub fn snippet_settings() -> Vec<SettingSpec> {
+pub fn snippet_template_hint(pastes: bool) -> String {
+    let lines = if pastes {
+        "Новая строка — Enter: текст из нескольких строк вставляется через буфер обмена, и буфер получает прежнее содержимое назад."
+    } else {
+        "Новая строка — Enter. В сеансе Wayland буфер обмена программе недоступен: текст из нескольких строк, {clipboard} и \
+         символы, которых нет в раскладках, здесь не вставляются, сокращение остаётся как набрано."
+    };
+    format!(
+        "В тексте можно написать: {{date}} — сегодняшняя дата (ДД.ММ.ГГГГ), {{date:YYYY-MM-DD}} — дата в своём виде (YYYY, YY, \
+         MM, DD, HH, mm, ss), {{time}} — время, {{datetime}} — дата и время, {{clipboard}} — текст из буфера обмена. Русские имена \
+         тоже подходят: {{дата}}, {{время}}, {{датавремя}}, {{буфер}}. Фигурные скобки сами по себе — {{{{ и }}}}. {lines}"
+    )
+}
+
+/// Shown with the list of abbreviations. `enter_and_tab`: the keyboard hook keeps Enter and Tab back until the
+/// abbreviation before them is replaced; X11 only watches the keys, and there they reach the window first. `pastes` as
+/// for `snippet_template_hint`.
+#[must_use]
+pub fn snippet_settings(enter_and_tab: bool, pastes: bool) -> Vec<SettingSpec> {
+    let keys = if enter_and_tab { "пробела, знака, Enter или Tab" } else { "пробела или знака" };
+    let text = if pastes { "в том числе из нескольких строк, с датой и текстом из буфера обмена" } else { "с датой и временем" };
     vec![spec(
         GENERAL_SNIPPETS.path(),
         "Раскрывать сокращения",
-        "Заменять заданные сокращения на текст (в том числе в несколько строк) с подстановкой даты и буфера обмена.",
+        &format!(
+            "Набранное сокращение после {keys} заменяется своим текстом, {text}. Сокращение узнаётся и набранное в другой \
+             раскладке (;sig как жышп), но только с теми же заглавными буквами; внутри слова оно не раскрывается."
+        ),
         Bool,
     )]
 }
@@ -749,13 +769,12 @@ pub fn snippet_count_text(count: usize) -> String {
     if count > 0 { format!("Сокращений: {count}") } else { "Сокращений пока нет".to_owned() }
 }
 
-/// Single-line preview of a possibly multi-line snippet replacement.
+/// The text of an abbreviation in one row: its lines joined with ↵, cut short at `SNIPPET_PREVIEW_MAX_CHARACTERS`.
 #[must_use]
 pub fn snippet_preview(replacement: &str) -> String {
-    const LIMIT: usize = 60;
-    let single = replacement.replace("\r\n", "\n").replace('\r', "\n").replace('\n', " ↵ ");
-    if single.chars().count() > LIMIT {
-        let head: String = single.chars().take(LIMIT - 1).collect();
+    let single = normalize_newlines(replacement).replace('\n', " ↵ ");
+    if pystr::len(&single) > SNIPPET_PREVIEW_MAX_CHARACTERS {
+        let head: String = single.chars().take(SNIPPET_PREVIEW_MAX_CHARACTERS - 1).collect();
         format!("{head}…")
     } else {
         single
@@ -1109,7 +1128,7 @@ mod tests {
             system_settings(),
             update_settings(),
             rule_settings(),
-            snippet_settings(),
+            snippet_settings(true, true),
             diagnostic_settings(),
             application_settings(),
         ];
@@ -1131,8 +1150,19 @@ mod tests {
         let long = "а".repeat(80);
         let truncated = snippet_preview(&long);
         assert!(truncated.ends_with('…') && truncated.chars().count() == 60);
+        assert_eq!(snippet_preview("а\r\nб\rв"), "а ↵ б ↵ в");
+        assert_eq!(snippet_preview(&"а".repeat(SNIPPET_PREVIEW_MAX_CHARACTERS)), "а".repeat(SNIPPET_PREVIEW_MAX_CHARACTERS));
         let row = snippet_row(&Snippet::new(";sig", "С уважением,\nКоманда"));
         assert_eq!(row, [";sig".to_owned(), "С уважением, ↵ Команда".to_owned()]);
+        // Enter and Tab end an abbreviation only where the hook keeps them back.
+        assert!(snippet_settings(true, true)[0].description.contains("Enter или Tab"));
+        assert!(!snippet_settings(false, true)[0].description.contains("Enter"));
+        // Where nothing can be pasted, neither the setting nor the hint promises lines or the clipboard.
+        assert!(snippet_settings(true, true)[0].description.contains("из нескольких строк"));
+        assert!(!snippet_settings(true, false)[0].description.contains("из нескольких строк"));
+        assert!(snippet_template_hint(true).contains("{date:YYYY-MM-DD}") && snippet_template_hint(true).contains("{{ и }}"));
+        assert!(snippet_template_hint(true).ends_with("прежнее содержимое назад."));
+        assert!(snippet_template_hint(false).contains("Wayland"));
     }
 
     #[test]

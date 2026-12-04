@@ -17,7 +17,9 @@ use ks_backend::constants::{COMPLETED_ACTION_EVENT_COUNT, LAYOUT_GROUP_COUNT, LO
 use ks_backend::constants::{ALT_MASK, CONTROL_MASK, SUPER_MASK};
 use ks_backend::input_delay::{InputDelay, InputDelayReport};
 use ks_backend::selected_text::{RefusalReason, SelectedText, SelectionError, SelectionRefused};
-use ks_backend::{BackendError, BackendProbe, FocusInfo, InputBackend, Injection, KeyDisposition, KeyEvent, KeyFilter, KeyListener, ScreenAnchor};
+use ks_backend::{
+    BackendError, BackendProbe, FocusInfo, InputBackend, Injection, KeyDisposition, KeyEvent, KeyFilter, KeyListener, ScreenAnchor, TextExpansion,
+};
 use ks_config::logsetup;
 use ks_config::selection_commands::{KeyChoice, caret_steps, typing_runs};
 use ks_text::pystr;
@@ -82,6 +84,15 @@ fn evdev_key_name(keycode: u32) -> Option<&'static str> {
 fn failed(message: impl Into<String>) -> BackendError {
     BackendError::Failed(message.into())
 }
+
+/// Nothing was done, on purpose: the screen is as it was, and the message says why.
+fn refused(message: impl Into<String>) -> BackendError {
+    BackendError::Refused(message.into())
+}
+
+/// Wayland gives the clipboard only to a window that has the keyboard focus (`wl_data_device`), and KeySwitch's helper
+/// is no window.
+const CLIPBOARD_UNREACHABLE: &str = "На Wayland буфер обмена программе недоступен";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -890,80 +901,82 @@ impl Inner {
         released
     }
 
-    fn inject_text_expansion(
-        &self,
-        erase_chars: usize,
-        text: &str,
-        boundary: Option<&KeyEvent>,
-        late: &[KeyEvent],
-    ) -> Result<i32, BackendError> {
-        let outcome = self.inject_text_expansion_inner(erase_chars, text, boundary, late);
+    /// Put the text of an abbreviation in place of its keys (`InputBackend::inject_text_expansion`); how many keys held
+    /// meanwhile were let go.
+    ///
+    /// The text is typed through the input helper, key by key, each run in its layout group; the boundary and the keys after
+    /// it follow in the group the window had, which comes back on every way out. A text that needs a paste is refused
+    /// (`CLIPBOARD_UNREACHABLE`): lines, whose line feed typed would be an Enter that sends a message or runs a command, the
+    /// clipboard's text and a line with a character no layout types.
+    ///
+    /// Whatever stops it before the abbreviation is erased is a refusal, which leaves the screen as it was; a failure after
+    /// the erase still types the boundary and the keys after it again, so nothing the user typed after it is lost.
+    fn inject_text_expansion(&self, expansion: &TextExpansion<'_>) -> Result<i32, BackendError> {
+        let outcome = self.inject_text_expansion_inner(expansion);
         let released = self.release_input();
         outcome?;
         released
     }
 
-    fn inject_text_expansion_inner(
-        &self,
-        erase_chars: usize,
-        text: &str,
-        boundary: Option<&KeyEvent>,
-        late: &[KeyEvent],
-    ) -> Result<(), BackendError> {
-        let original_group = self.current_group()?;
-        let mut tables = self.typing_tables()?;
-        for table in &mut tables {
-            table.insert('\n', (i64::from(EVDEV_KEY_ENTER), false));
-            table.insert('\t', (i64::from(EVDEV_KEY_TAB), false));
+    fn inject_text_expansion_inner(&self, expansion: &TextExpansion<'_>) -> Result<(), BackendError> {
+        let TextExpansion { erase, text, boundary, late, paste } = *expansion;
+        if text.contains('\n') {
+            return Err(refused(format!("{CLIPBOARD_UNREACHABLE}: текст из нескольких строк не вставляется")));
         }
-        let normalized = ks_config::snippets::normalize_newlines(text);
-        let runs = typing_runs(&normalized, &tables, i64::from(original_group))
-            .map_err(|_| failed("Символ из сокращения отсутствует в активных раскладках"))?;
-        let delete_count = erase_chars + usize::from(boundary.is_some()) + late.len();
-        let delete_inputs: Vec<NativeInput> =
-            (0..delete_count).flat_map(|_| [true, false].map(|pressed| NativeInput::synthetic(pressed, EVDEV_KEY_BACKSPACE))).collect();
-        let boundary_inputs: Vec<NativeInput> =
-            boundary.iter().flat_map(|stroke| self.stroke_inputs(stroke, true, None)).collect();
-        let late_inputs: Vec<NativeInput> =
-            late.iter().flat_map(|stroke| self.stroke_inputs(stroke, false, Some(original_group))).collect();
-        let mut known_seq = {
+        if paste {
+            return Err(refused(format!("{CLIPBOARD_UNREACHABLE}: текст из него не вставляется")));
+        }
+        let as_refusal = |error: BackendError| refused(error.to_string());
+        let original_group = self.current_group().map_err(as_refusal)?;
+        let tables = self.typing_tables().map_err(as_refusal)?;
+        let Ok(runs) = typing_runs(text, &tables, i64::from(original_group)) else {
+            return Err(refused(format!("{CLIPBOARD_UNREACHABLE}, а символов этого текста нет в раскладках клавиатуры")));
+        };
+        let erase_inputs: Vec<NativeInput> = (0..erase + usize::from(boundary.is_some()) + late.len())
+            .flat_map(|_| [true, false].map(|pressed| NativeInput::synthetic(pressed, EVDEV_KEY_BACKSPACE)))
+            .collect();
+        let boundary_inputs: Vec<NativeInput> = boundary.iter().flat_map(|stroke| self.stroke_inputs(stroke, true, None)).collect();
+        let late_inputs: Vec<NativeInput> = late.iter().flat_map(|stroke| self.stroke_inputs(stroke, false, Some(original_group))).collect();
+        let known_seq = {
             let state = self.state();
-            Some(if state.holding { state.hold_known_seq } else { state.known_seq })
+            if state.holding { state.hold_known_seq } else { state.known_seq }
         };
         let _inject_inner = lock(&self.inject_lock);
         if self.state().hold_broken {
-            return Err(failed(INPUT_AHEAD_ERROR));
+            return Err(refused(INPUT_AHEAD_ERROR));
         }
         {
             let state = self.state();
             if state.holding && (state.pointer_epoch != state.hold_pointer_epoch || self.api.focused_window() != state.hold_window) {
-                return Err(failed("Место ввода изменилось до замены; текст не изменён"));
+                return Err(refused("Место ввода изменилось до замены; текст не изменён"));
             }
         }
-        if !delete_inputs.is_empty() {
-            self.deliver_inputs(&delete_inputs, known_seq, false)?;
-            known_seq = None;
-        }
-        let mut active_group = original_group;
-        for (group, keys) in &runs {
-            let group = (*group).low::<i32>();
-            if group != active_group {
-                if known_seq.is_none() {
+        let mut erased = false;
+        let mut switched = false;
+        let mut group = original_group;
+        let mut outcome = (|| -> Result<(), BackendError> {
+            self.deliver_inputs(&erase_inputs, Some(known_seq), false)?;
+            erased = true;
+            for (run_group, keys) in &runs {
+                if run_group.low::<i32>() != group {
+                    switched = true;
+                    group = run_group.low::<i32>();
                     self.switch_group_after_typing(group)?;
-                } else {
-                    self.switch_group(group)?;
                 }
-                active_group = group;
+                let inputs: Vec<NativeInput> = keys.iter().flat_map(|key| Inner::key_inputs(*key)).collect();
+                self.deliver_inputs(&inputs, None, false)?;
             }
-            let inputs: Vec<NativeInput> = keys.iter().flat_map(|key| Inner::key_inputs(*key)).collect();
-            self.deliver_inputs(&inputs, known_seq, false)?;
-            known_seq = None;
+            Ok(())
+        })();
+        // After a failure the layout may be any of those asked for.
+        if switched && (outcome.is_err() || group != original_group) {
+            outcome = outcome.and(self.switch_group_after_typing(original_group));
         }
-        if active_group != original_group {
-            self.switch_group_after_typing(original_group)?;
+        if outcome.is_err() && !erased {
+            return outcome;
         }
-        self.deliver_inputs(&boundary_inputs, known_seq, false)?;
-        self.deliver_inputs(&late_inputs, None, false)
+        let after = self.deliver_inputs(&boundary_inputs, None, false).and_then(|()| self.deliver_inputs(&late_inputs, None, false));
+        outcome.and(after)
     }
 
     fn inject_correction_inner(&self, injection: &Injection<'_>) -> Result<i32, BackendError> {
@@ -1370,18 +1383,12 @@ impl InputBackend for WaylandBackend {
         self.inner.replace_selection(selected, replacement, final_group)
     }
 
-    fn read_clipboard_text(&self) -> Option<String> {
-        crate::platform::read_clipboard_text(ks_config::constants::SNIPPET_MAX_CHARACTERS)
+    fn read_clipboard_text(&self, _limit: usize) -> Result<String, BackendError> {
+        Err(refused(CLIPBOARD_UNREACHABLE))
     }
 
-    fn inject_text_expansion(
-        &self,
-        erase_chars: usize,
-        text: &str,
-        boundary: Option<&KeyEvent>,
-        late: &[KeyEvent],
-    ) -> Result<i32, BackendError> {
-        self.inner.inject_text_expansion(erase_chars, text, boundary, late)
+    fn inject_text_expansion(&self, expansion: TextExpansion<'_>) -> Result<i32, BackendError> {
+        self.inner.inject_text_expansion(&expansion)
     }
 
     fn input_anchor(&self) -> Option<ScreenAnchor> {

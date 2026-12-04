@@ -18,7 +18,7 @@ use ks_config::app_quirks::MENTION_HEADS;
 use ks_config::config::SettingsStore;
 use ks_config::constants::{
     DEFAULT_CONFIDENCE_THRESHOLD, DEFAULT_FIELD_CATCH_UP, DEFAULT_LAYOUT_SWITCH_KEY, DEFAULT_MINIMUM_WORD_LENGTH, DEFAULT_PAUSE_DELAY_SECONDS,
-    DETECTION_BOTH_SHIFTS_TOGGLE, DETECTION_CONVERT_LAST_KEY, DETECTION_DOUBLE_TAP_CONVERTS, DETECTION_REMEMBER_RETYPED, GENERAL_SNIPPETS,
+    DETECTION_BOTH_SHIFTS_TOGGLE, DETECTION_CONVERT_LAST_KEY, DETECTION_DOUBLE_TAP_CONVERTS, DETECTION_REMEMBER_RETYPED,
 };
 use ks_config::history::HistoryStore;
 use ks_config::learning::LearnedRule;
@@ -28,8 +28,8 @@ use ks_config::constants::HINTS_SETTING;
 use ks_ui::hints::{HintView, Place};
 use ks_ui::windows_ui_model::{
     BOTH_SHIFTS_TOGGLE_TITLE, DOUBLE_TAP_CONVERTS_TITLE, EARLY_SWITCH_TITLE, HINTS_SETTING_DESCRIPTION, HINTS_SETTING_TITLE,
-    REMEMBER_RETYPED_DESCRIPTION, REMEMBER_RETYPED_TITLE, SNIPPET_TEMPLATE_HINT, both_shifts_toggle_subtitle, double_tap_converts_description,
-    hotkey_problem_text, settings_window_title, snippet_count_text, snippet_preview,
+    REMEMBER_RETYPED_DESCRIPTION, REMEMBER_RETYPED_TITLE, snippet_template_hint, both_shifts_toggle_subtitle, double_tap_converts_description,
+    hotkey_problem_text, settings_window_title, snippet_count_text, snippet_preview, snippet_settings,
 };
 use ks_context::typo_correction::{
     CORRECT_TYPOS_ENGLISH_DESCRIPTION, CORRECT_TYPOS_ENGLISH_TITLE, CORRECT_TYPOS_TITLE, correct_typos_description,
@@ -352,6 +352,8 @@ pub struct MainWindow {
     save_sources: Rc<RefCell<HashMap<String, glib::SourceId>>>,
     rule_rows: RefCell<Vec<adw::ActionRow>>,
     snippet_rows: RefCell<Vec<adw::ActionRow>>,
+    /// The abbreviation the editor holds, as it was when it was picked from the list: saving renames it in place.
+    snippet_edited: RefCell<Option<String>>,
     application_rows: RefCell<Vec<adw::ActionRow>>,
     model_rows: RefCell<Vec<adw::ActionRow>>,
     catalog: RefCell<Option<Rc<Vec<ApplicationChoice>>>>,
@@ -483,6 +485,7 @@ impl MainWindow {
             save_sources,
             rule_rows: RefCell::new(Vec::new()),
             snippet_rows: RefCell::new(Vec::new()),
+            snippet_edited: RefCell::new(None),
             application_rows: RefCell::new(Vec::new()),
             model_rows: RefCell::new(Vec::new()),
             catalog: RefCell::new(None),
@@ -778,7 +781,14 @@ impl MainWindow {
             live.snippets_group.remove(&row);
         }
         let mut rows = Vec::new();
-        for snippet in self.services.engine.snippets.list() {
+        let snippets = self.services.engine.snippets.list();
+        // An abbreviation removed while the editor held it is gone: what the editor saves next is a new one.
+        let mut edited = self.snippet_edited.borrow_mut();
+        if edited.as_ref().is_some_and(|edited| !snippets.iter().any(|snippet| snippet.trigger == *edited)) {
+            *edited = None;
+        }
+        drop(edited);
+        for snippet in snippets {
             let row = action_row(&snippet.trigger, &snippet_preview(&snippet.replacement));
             row.set_use_markup(false);
             let delete = centered(gtk::Button::from_icon_name("user-trash-symbolic"));
@@ -802,17 +812,23 @@ impl MainWindow {
         *self.snippet_rows.borrow_mut() = rows;
     }
 
+    /// Puts an abbreviation of the list in the editor; saving it then changes that one, under a new name too.
     pub fn edit_snippet(&self, trigger: &str, replacement: &str) {
+        *self.snippet_edited.borrow_mut() = Some(trigger.to_owned());
         self.live.snippet_trigger.set_text(trigger);
         self.live.snippet_replacement.buffer().set_text(replacement);
     }
 
+    /// Saves what the editor holds: the abbreviation picked from the list, renamed in place and on or off as it was, or a
+    /// new one.
     pub fn save_snippet_from_editor(&self) {
         let trigger = self.live.snippet_trigger.text();
         let buffer = self.live.snippet_replacement.buffer();
         let replacement = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-        match self.services.engine.snippets.upsert(trigger.as_str(), replacement.as_str(), true) {
+        let edited = self.snippet_edited.borrow().clone();
+        match self.services.engine.snippets.save(edited.as_deref(), trigger.as_str(), replacement.as_str()) {
             Ok(_) => {
+                *self.snippet_edited.borrow_mut() = None;
                 self.live.snippet_trigger.set_text("");
                 buffer.set_text("");
                 self.refresh_snippets();
@@ -1552,15 +1568,11 @@ impl Builder<'_> {
         learning.add(&status);
         page.append(&learning);
 
-        let snippets_group = group_with(
-            "Сокращения (расширитель текста)",
-            "Короткое слово раскрывается в заданный текст (в том числе в несколько строк) после пробела, знака препинания или Enter.",
-        );
-        snippets_group.add(&self.switch_row(
-            GENERAL_SNIPPETS.path(),
-            "Раскрывать сокращения",
-            "Заменять заданные сокращения на текст с подстановкой даты и содержимого буфера обмена",
-        ));
+        let snippets_group = group_with("Сокращения (расширитель текста)", "Короткое слово раскрывается в заданный текст.");
+        // Which keys end an abbreviation: on X11 the hook only watches, and an Enter or a Tab reaches the window first.
+        for spec in snippet_settings(self.probe.session_type == "wayland", self.probe.session_type != "wayland") {
+            snippets_group.add(&self.switch_row(&spec.path, &spec.title, &spec.description));
+        }
         let snippets_status = action_row("Сокращения пользователя", &snippet_count_text(self.services.engine.snippets.count()));
         let clear_snippets = button("Удалить все");
         clear_snippets.add_css_class("destructive-action");
@@ -1594,7 +1606,7 @@ impl Builder<'_> {
             .child(&snippet_replacement)
             .build();
         editor_box.append(&scroll);
-        let template_hint = gtk::Label::builder().label(SNIPPET_TEMPLATE_HINT).xalign(0.0).wrap(true).build();
+        let template_hint = gtk::Label::builder().label(snippet_template_hint(self.probe.session_type != "wayland")).xalign(0.0).wrap(true).build();
         styled(&template_hint, "muted");
         editor_box.append(&template_hint);
         let editor_row = adw::PreferencesRow::builder().activatable(false).child(&editor_box).build();

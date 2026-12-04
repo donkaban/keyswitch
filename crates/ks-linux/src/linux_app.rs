@@ -187,6 +187,7 @@ pub fn selection_factory() -> SelectionFactory {
 pub fn new_backend() -> Arc<X11Backend> {
     let backend = Arc::new(X11Backend::new(Box::new(x11_native::connect), Some(selection_factory())));
     crate::cinnamon_native::attach(&backend);
+    backend.use_clipboard(Arc::new(crate::x11_clipboard_native::connect));
     backend
 }
 
@@ -359,7 +360,7 @@ pub fn run_headless_with(wait_for_signal: &dyn Fn(Duration) -> bool, no_engine: 
             return 1;
         }
     };
-    let snippets = Arc::new(ks_config::snippets::SnippetStore::new(None));
+    let snippets = Arc::new(ks_config::snippets::SnippetStore::open(ks_config::snippets::SnippetStore::default_path()));
     let enabled = setting_bool(&settings, "enabled", true);
     // No window: what the engine posts to "the window's thread" runs on the thread that posts it.
     let post: Post = Arc::new(|work| work());

@@ -190,20 +190,28 @@ pub fn remove_rule(rule: &LearnedRule) {
     toast("Правило удалено");
 }
 
+/// Removes an abbreviation; a file that could not be written says so instead of the toast that it is gone.
 pub fn remove_snippet(trigger: &str) {
-    with_app(|app| {
-        let _ = app.services.engine.snippets.remove(trigger);
-    });
+    let mut removed = Ok(true);
+    with_app(|app| removed = app.services.engine.snippets.remove(trigger));
     with_window(MainWindow::refresh_snippets);
-    toast("Сокращение удалено");
+    if let Err(error) = removed {
+        toast(&format!("Сокращение не удалено: {error}"));
+    } else {
+        toast("Сокращение удалено");
+    }
 }
 
+/// Removes every abbreviation (the window asks first); a file that could not be written says so.
 pub fn clear_snippets() {
-    with_app(|app| {
-        let _ = app.services.engine.snippets.clear();
-    });
+    let mut cleared = Ok(());
+    with_app(|app| cleared = app.services.engine.snippets.clear());
     with_window(MainWindow::refresh_snippets);
-    toast("Сокращения удалены");
+    if let Err(error) = cleared {
+        toast(&format!("Сокращения не удалены: {error}"));
+    } else {
+        toast("Сокращения удалены");
+    }
 }
 
 pub fn reset_settings() {
@@ -351,7 +359,7 @@ fn startup(application: &adw::Application, hidden: bool, no_engine: bool) {
             return;
         }
     };
-    let snippets = Arc::new(ks_config::snippets::SnippetStore::new(None));
+    let snippets = Arc::new(ks_config::snippets::SnippetStore::open(ks_config::snippets::SnippetStore::default_path()));
     let desktop = new_desktop_backend();
     let hints = HintDriver::new(hints, hints_origin, hint_screen(application, &desktop));
     let models: SharedModelInfo = Arc::new(Mutex::new(ModelInfo::default()));
@@ -446,7 +454,7 @@ fn startup(application: &adw::Application, hidden: bool, no_engine: bool) {
         });
     }));
     history.subscribe(Arc::new(|| post_app(|app| app.with_window(MainWindow::refresh_history))));
-    snippets.subscribe(Arc::new(|| post_app(|app| app.with_window(MainWindow::refresh_snippets))));
+    snippets.subscribe(Arc::new(|_store| post_app(|app| app.with_window(MainWindow::refresh_snippets))));
     updates.subscribe(Arc::new(|snapshot: &UpdateSnapshot| {
         let snapshot = snapshot.clone();
         post_app(move |app| app.apply_update_snapshot(&snapshot));

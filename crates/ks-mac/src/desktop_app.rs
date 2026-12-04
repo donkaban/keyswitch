@@ -533,7 +533,7 @@ pub fn run(hidden: bool, no_engine: bool) -> i32 {
             return 1;
         }
     };
-    let snippets = Arc::new(ks_config::snippets::SnippetStore::new(None));
+    let snippets = Arc::new(ks_config::snippets::SnippetStore::open(ks_config::snippets::SnippetStore::default_path()));
     let backend = match MacBackend::new(None) {
         Ok(backend) => Arc::new(backend),
         Err(error) => {
@@ -556,7 +556,7 @@ pub fn run(hidden: bool, no_engine: bool) -> i32 {
     let post: Post = Arc::new(run_on_main);
     let enabled = setting_bool(&settings, "enabled", true);
     let engine = DeferredEngine::with_snippets(build, learning.clone(), snippets.clone(), enabled, post, true);
-    snippets.subscribe(Arc::new(|| run_on_main(Box::new(settings_window::refresh_snippets))));
+    snippets.subscribe(Arc::new(|_| run_on_main(Box::new(settings_window::refresh_snippets))));
     // The real path of the program: the bundle an update replaces is the one it runs from.
     let executable = std::env::current_exe().and_then(std::fs::canonicalize).unwrap_or_default();
     let files = UpdateFiles::new(&ks_config::history::data_dir());

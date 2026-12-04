@@ -21,6 +21,9 @@ struct Board {
     no_put: AtomicBool,
     no_write: AtomicBool,
     moved: AtomicBool,
+    /// Its plain text (`pasteboard_text`), and whether the main thread fails to answer for it.
+    plain: Mutex<String>,
+    silent: AtomicBool,
 }
 
 impl MacPasteboardAPI for Board {
@@ -44,6 +47,14 @@ impl MacPasteboardAPI for Board {
         *self.text.lock().unwrap() = text.to_owned();
         *self.changes.lock().unwrap() += 1;
         Some(*self.changes.lock().unwrap())
+    }
+    fn pasteboard_text(&self, limit_units: usize) -> Option<(String, usize)> {
+        if self.silent.load(Ordering::SeqCst) {
+            return None;
+        }
+        let text = self.plain.lock().unwrap().clone();
+        let units = text.encode_utf16().count();
+        Some((if units > limit_units { String::new() } else { text }, units))
     }
 }
 
@@ -69,6 +80,7 @@ struct FakeMac {
     no_board: AtomicBool,
     /// Runs once after the next post, as the tap's answer to a key posted again does.
     after_post: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    application: Mutex<String>,
 }
 
 impl FakeMac {
@@ -91,6 +103,7 @@ impl FakeMac {
             refuses_switch: AtomicBool::new(false),
             no_board: AtomicBool::new(false),
             after_post: Mutex::new(None),
+            application: Mutex::new("TextEdit".to_owned()),
         })
     }
 
@@ -143,7 +156,7 @@ impl MacAPI for FakeMac {
         count
     }
     fn active_application(&self) -> String {
-        "TextEdit".to_owned()
+        self.application.lock().unwrap().clone()
     }
     fn front_window(&self) -> (i64, i32) {
         let window = self.window.load(Ordering::SeqCst).bits::<i64>();
@@ -1085,66 +1098,116 @@ fn a_paste_says_what_kept_the_pasteboard_from_coming_back() {
     assert!(selecting(&api, refused_field(), Some((0, 0))).replace_selection(&selected(), "привет", None).is_err());
 }
 
+fn expansion<'a>(erase: usize, text: &'a str, boundary: Option<&'a KeyEvent>, late: &'a [KeyEvent]) -> TextExpansion<'a> {
+    TextExpansion { erase, text, boundary, late, paste: false }
+}
+
+fn backspaces(count: usize) -> Vec<NativeInput> {
+    (0..count).flat_map(|_| [NativeInput::new(true, MAC_VK_BACKSPACE), NativeInput::new(false, MAC_VK_BACKSPACE)]).collect()
+}
+
+fn paste_keys() -> [NativeInput; 4] {
+    [
+        NativeInput::new(true, MAC_VK_COMMAND),
+        NativeInput { command: true, ..NativeInput::new(true, MAC_VK_ANSI_V) },
+        NativeInput { command: true, ..NativeInput::new(false, MAC_VK_ANSI_V) },
+        NativeInput::new(false, MAC_VK_COMMAND),
+    ]
+}
+
+fn mine() -> PasteboardContents {
+    PasteboardContents { items: vec![vec![("public.utf8-plain-text".into(), b"mine".to_vec())]], complete: true }
+}
+
+fn not_put_in(message: &str) -> Result<i32, BackendError> {
+    Err(BackendError::Refused(message.to_owned()))
+}
+
 #[test]
-fn text_expansion_reads_pasteboard_and_pastes_restoring_contents() {
+fn the_pasteboard_text_is_read_alone_whole_or_not_at_all() {
     let api = FakeMac::new();
-    *api.board.snapshot.lock().unwrap() = Some(PasteboardContents {
-        items: vec![vec![
-            ("public.png".to_owned(), vec![1, 2, 3]),
-            ("public.utf8-plain-text".to_owned(), b"hello\nworld".to_vec()),
-        ]],
-        complete: true,
-    });
     let subject = backend(&api);
-    assert_eq!(subject.read_clipboard_text().as_deref(), Some("hello\nworld"));
+    "при😀".clone_into(&mut api.board.plain.lock().unwrap());
+    assert_eq!(subject.read_clipboard_text(4).as_deref(), Ok("при😀"));
+    for longer in ["приве", "😀😀😀😀😀"] {
+        longer.clone_into(&mut api.board.plain.lock().unwrap());
+        assert_eq!(subject.read_clipboard_text(4), not_put_in("В буфере обмена больше 4 символов").map(|_| String::new()), "{longer}");
+    }
+    api.board.plain.lock().unwrap().clear();
+    assert_eq!(subject.read_clipboard_text(4).as_deref(), Ok(""));
+    // The snapshot a paste keeps is never read for it.
+    assert!(api.board.contents.lock().unwrap().is_none());
+    api.board.silent.store(true, Ordering::SeqCst);
+    assert_eq!(subject.read_clipboard_text(4), Err(BackendError::Refused("Буфер обмена не ответил вовремя".to_owned())));
+    api.no_board.store(true, Ordering::SeqCst);
+    assert_eq!(subject.read_clipboard_text(4), Err(BackendError::Refused("Буфер обмена здесь не читается".to_owned())));
+}
 
-    *api.board.snapshot.lock().unwrap() = Some(PasteboardContents {
-        items: vec![vec![("NSStringPboardType".to_owned(), b"legacy".to_vec())]],
-        complete: true,
-    });
-    assert_eq!(subject.read_clipboard_text().as_deref(), Some("legacy"));
-
-    // Successful expansion deletes trigger, pastes via Cmd+V, restores pasteboard, and types boundary + late.
+#[test]
+fn the_text_the_boundary_and_the_late_keys_go_in_one_post_and_the_pasteboard_comes_back() {
+    let api = FakeMac::new();
+    let subject = backend(&api);
     let boundary = stroke(KEY_Q, 0, 0);
     let late = [stroke(KEY_Z, 0, 0)];
-    assert_eq!(subject.inject_text_expansion(2, "Строка 1\nСтрока 2", Some(&boundary), &late), Ok(0));
-    let posted: Vec<u32> = api.posted().iter().map(|item| item.keycode).collect();
-    assert!(posted.contains(&MAC_VK_BACKSPACE));
-    assert!(posted.contains(&MAC_VK_COMMAND));
-    assert!(posted.contains(&MAC_VK_ANSI_V));
+    assert_eq!(subject.inject_text_expansion(expansion(2, "Строка 1\nСтрока 2", Some(&boundary), &late)), Ok(0));
+    let mut expected = backspaces(4);
+    expected.extend(paste_keys());
+    expected.extend([NativeInput::new(true, KEY_Q), NativeInput::new(false, KEY_Q)]);
+    expected.extend([NativeInput { replayed: true, ..NativeInput::new(true, KEY_Z) }, NativeInput { replayed: true, ..NativeInput::new(false, KEY_Z) }]);
+    assert_eq!(api.posted(), expected);
+    assert_eq!(*api.board.text.lock().unwrap(), "Строка 1\nСтрока 2");
+    assert_eq!(*api.board.contents.lock().unwrap(), Some(mine()));
 
-    // User copied something else during paste: restore is skipped and expansion succeeds.
+    // Copied meanwhile: the user's, and it stays.
+    *api.board.contents.lock().unwrap() = None;
     api.board.moved.store(true, Ordering::SeqCst);
-    assert_eq!(subject.inject_text_expansion(1, "x", None, &[]), Ok(0));
+    assert_eq!(subject.inject_text_expansion(expansion(1, "x", None, &[])), Ok(0));
+    assert!(api.board.contents.lock().unwrap().is_none());
     api.board.moved.store(false, Ordering::SeqCst);
 
-    // No pasteboard / incomplete pasteboard / moved window / put failure / post failure / restore failure.
+    // One that cannot be given back leaves the text in place all the same.
+    api.board.no_write.store(true, Ordering::SeqCst);
+    assert_eq!(subject.inject_text_expansion(expansion(1, "x", None, &[])), Ok(0));
+    api.board.no_write.store(false, Ordering::SeqCst);
+
+    // A post that fails is the answer, and the pasteboard still comes back.
+    *api.board.contents.lock().unwrap() = None;
+    *api.fails_after.lock().unwrap() = Some(0);
+    assert_eq!(subject.inject_text_expansion(expansion(1, "x", None, &[])), Err(failed("macOS приняла 0 из 6 событий ввода")));
+    assert_eq!(*api.board.contents.lock().unwrap(), Some(mine()));
+    *api.fails_after.lock().unwrap() = None;
+}
+
+#[test]
+fn nothing_is_erased_where_the_text_cannot_go_in() {
+    let api = FakeMac::new();
+    let subject = backend(&api);
+    "Terminal".clone_into(&mut api.application.lock().unwrap());
+    assert_eq!(
+        subject.inject_text_expansion(expansion(2, "a\nb", None, &[])),
+        not_put_in("В окне терминала текст из нескольких строк не вставляется: строки выполнились бы как команды")
+    );
+    // A line goes into a terminal as anywhere.
+    assert_eq!(subject.inject_text_expansion(expansion(1, "ab", None, &[])), Ok(0));
+    api.posted.lock().unwrap().clear();
+    *api.board.contents.lock().unwrap() = None;
+    "TextEdit".clone_into(&mut api.application.lock().unwrap());
+
     api.no_board.store(true, Ordering::SeqCst);
-    assert!(subject.read_clipboard_text().is_none());
-    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
+    assert_eq!(subject.inject_text_expansion(expansion(1, "x", None, &[])), not_put_in("Буфер обмена недоступен"));
     api.no_board.store(false, Ordering::SeqCst);
-
     *api.board.snapshot.lock().unwrap() = Some(PasteboardContents { items: Vec::new(), complete: false });
-    assert!(subject.read_clipboard_text().is_none());
-    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
-
-    *api.board.snapshot.lock().unwrap() = Some(PasteboardContents { items: Vec::new(), complete: true });
+    assert_eq!(
+        subject.inject_text_expansion(expansion(1, "x", None, &[])),
+        not_put_in("Буфер обмена не вернуть таким, как он есть, поэтому текст не вставлен")
+    );
+    *api.board.snapshot.lock().unwrap() = None;
+    api.board.no_put.store(true, Ordering::SeqCst);
+    assert_eq!(subject.inject_text_expansion(expansion(1, "x", None, &[])), not_put_in("macOS не положила текст в буфер обмена"));
+    api.board.no_put.store(false, Ordering::SeqCst);
     subject.hold_input();
     api.window.store(77, Ordering::SeqCst);
-    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
-
-    api.board.no_put.store(true, Ordering::SeqCst);
-    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
-    api.board.no_put.store(false, Ordering::SeqCst);
-
-    *api.fails_after.lock().unwrap() = Some(0);
-    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
-    *api.fails_after.lock().unwrap() = Some(1);
-    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
-    *api.fails_after.lock().unwrap() = Some(2);
-    assert!(subject.inject_text_expansion(1, "x", Some(&boundary), &late).is_err());
-    *api.fails_after.lock().unwrap() = None;
-
-    api.board.no_write.store(true, Ordering::SeqCst);
-    assert!(subject.inject_text_expansion(1, "x", None, &[]).is_err());
+    assert_eq!(subject.inject_text_expansion(expansion(1, "x", None, &[])), not_put_in("Место ввода изменилось до вставки"));
+    assert!(api.posted().is_empty());
+    assert!(api.board.contents.lock().unwrap().is_none(), "nothing was borrowed");
 }

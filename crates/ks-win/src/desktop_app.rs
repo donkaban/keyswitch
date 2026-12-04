@@ -841,7 +841,7 @@ fn run_application(hidden: bool, no_engine: bool, quit_after_ms: Option<u32>) ->
             return 1;
         }
     };
-    let snippets = Arc::new(ks_config::snippets::SnippetStore::new(None));
+    let snippets = Arc::new(ks_config::snippets::SnippetStore::open(ks_config::snippets::SnippetStore::default_path()));
     let enabled = setting_bool(&settings, "enabled", true);
     let post_fn: Post = Arc::new(post);
     // The engine loads its models on a background thread while the window and the tray come up.
@@ -853,7 +853,7 @@ fn run_application(hidden: bool, no_engine: bool, quit_after_ms: Option<u32>) ->
         post_fn,
         true,
     );
-    snippets.subscribe(Arc::new(|| post(Box::new(settings_window::refresh_snippets))));
+    snippets.subscribe(Arc::new(|_| post(Box::new(settings_window::refresh_snippets))));
     let autostart = match WindowsAutostartManager::new(None, None, None) {
         Ok(manager) => Some(manager),
         Err(error) => {

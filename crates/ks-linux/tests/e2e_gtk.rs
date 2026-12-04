@@ -350,8 +350,20 @@ fn window_calls() {
         window.edit_snippet(";e2e2", "Вторая");
         window.save_snippet_from_editor();
         gtk_app::refresh_current("automation");
+        // A list whose file cannot be written stays as it was, and the window says so.
+        let file = ks_config::snippets::SnippetStore::default_path();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
         gtk_app::remove_snippet(";e2e");
         gtk_app::clear_snippets();
+        std::fs::remove_dir(&file).unwrap();
+        assert_eq!(window.services.engine.snippets.list().len(), 2);
+        // The abbreviation the editor holds is removed: what the editor saves next is a new one.
+        window.edit_snippet(";e2e", "Строка 1\n{date}");
+        window.refresh_snippets();
+        gtk_app::remove_snippet(";e2e");
+        gtk_app::clear_snippets();
+        assert!(window.services.engine.snippets.list().is_empty());
         // Leave one snippet present so walk_everything exercises its row activation, delete button, and clear-all dialog.
         window.edit_snippet(";walk", "Тест");
         window.save_snippet_from_editor();

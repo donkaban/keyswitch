@@ -314,10 +314,16 @@ mod win32 {
     /// Windows keeps a keyboard layout per thread. The text control of Windows 11 Notepad lives in a thread of its own:
     /// that thread's layout is the one the user types with and switches, while the thread of the window in front keeps its
     /// old layout. When the focused control shares the thread of the window in front, as in nearly every program, the
-    /// window in front is asked, as before.
+    /// window in front stands for it. A layout request goes to the focused control either way (`request_layout`).
     fn input_window() -> (HWND, u32) {
         // SAFETY: GetForegroundWindow takes nothing and returns a handle or null.
         input_window_of(unsafe { GetForegroundWindow() })
+    }
+
+    /// Post `layout`'s WM_INPUTLANGCHANGEREQUEST to `window`; whether it was posted.
+    fn post_layout_request(window: HWND, layout: i64) -> bool {
+        // SAFETY: PostMessageW takes its arguments by value; a window that is gone makes it fail.
+        unsafe { PostMessageW(window, WM_INPUTLANGCHANGEREQUEST, 0, (layout.to::<isize>()).to::<LPARAM>()) != 0 }
     }
 
     /// `input_window` for `window`, the window in front as GetForegroundWindow has just named it.
@@ -497,10 +503,23 @@ mod win32 {
         }
 
         fn request_layout(&self, layout: i64) -> bool {
-            // The request goes to the thread whose layout foreground_layout reads.
+            // The request goes where Windows posts its own (WM_INPUTLANGCHANGEREQUEST: "Posted to the window with the
+            // focus"): the control with the focus, in whatever thread it lives. The file dialog of Windows 11 takes it
+            // there and drops the one posted to the dialog itself (Notepad's Save As, 04.12.2026). Where no control has
+            // the focus, or its window is gone before the post, the window in front is asked.
             let (window, _thread_id) = input_window();
-            // SAFETY: PostMessageW takes its arguments by value; a window that is gone makes it fail.
-            !window.is_null() && unsafe { PostMessageW(window, WM_INPUTLANGCHANGEREQUEST, 0, (layout.to::<isize>()).to::<LPARAM>()) } != 0
+            let focus = gui_thread_info(0).map_or(null_mut(), |info| info.hwndFocus);
+            !window.is_null() && ((!focus.is_null() && post_layout_request(focus, layout)) || post_layout_request(window, layout))
+        }
+
+        fn request_window_layout(&self, layout: i64, window: i64) -> bool {
+            let window = to_hwnd(window);
+            // SAFETY: GetForegroundWindow takes nothing and returns a handle or null.
+            if window.is_null() || unsafe { GetForegroundWindow() } != window {
+                return false;
+            }
+            let focus = gui_thread_info(0).map_or(null_mut(), |info| info.hwndFocus);
+            !focus.is_null() && focus != window && thread_of(focus) == thread_of(window) && post_layout_request(window, layout)
         }
 
         fn translate_key(&self, virtual_key: u32, scan_code: u32, state: u32, layout: i64) -> String {

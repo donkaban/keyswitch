@@ -25,7 +25,7 @@ use ks_backend::constants::{
 };
 use ks_backend::{
     BackendError, BackendProbe, FocusInfo, InputBackend, Injection, KeyDisposition, KeyEvent, KeyFilter, KeyListener, RefusalReason,
-    ScreenAnchor, SelectedText, SelectionError, SelectionRefused,
+    ScreenAnchor, SelectedText, SelectionError, SelectionRefused, TextExpansion,
 };
 use ks_config::selection_commands::caret_steps;
 use ks_text::pystr;
@@ -39,6 +39,7 @@ use crate::constants::{
     MAC_VK_FUNCTION, MAC_VK_HELP, MAC_VK_HOME, MAC_VK_KEYPAD_ENTER, MAC_VK_LEFT_ARROW, MAC_VK_OPTION, MAC_VK_PAGE_DOWN,
     MAC_VK_PAGE_UP, MAC_VK_RETURN, MAC_VK_RIGHT_ARROW, MAC_VK_RIGHT_COMMAND, MAC_VK_RIGHT_CONTROL, MAC_VK_RIGHT_OPTION,
     MAC_VK_RIGHT_SHIFT, MAC_VK_SHIFT, MAC_VK_SPACE, MAC_VK_TAB, MAC_VK_UP_ARROW, MACOS_PASTE_RESTORE_DELAY_SECONDS,
+    MAC_TERMINAL_APPLICATIONS,
 };
 use crate::constants::{
     HEXADECIMAL, MAC_VK_F1, MAC_VK_F2, MAC_VK_F3, MAC_VK_F4, MAC_VK_F5, MAC_VK_F6, MAC_VK_F7, MAC_VK_F8, MAC_VK_F9, MAC_VK_F10,
@@ -48,8 +49,15 @@ use crate::macos_context::{MacSelectionAccess, SelectionAccess, SelectionAfter, 
 
 pub type MacBackendError = BackendError;
 
+const LOGGER: &str = "keyswitch.macos_backend";
+
 fn failed(message: impl Into<String>) -> MacBackendError {
     BackendError::Failed(message.into())
+}
+
+/// The text of an abbreviation not put in, and why: nothing on screen has changed.
+fn not_expanded(message: impl Into<String>) -> MacBackendError {
+    BackendError::Refused(message.into())
 }
 
 fn refused(reason: RefusalReason) -> SelectionError {
@@ -168,6 +176,9 @@ pub trait MacPasteboardAPI {
     fn write_pasteboard(&self, contents: &PasteboardContents) -> bool;
     /// Put `text` on the pasteboard as its only content; its change count then, or None if it did not take it.
     fn put_text(&self, text: &str) -> Option<i64>;
+    /// The pasteboard's plain text (`NSPasteboardTypeString`) and its length in UTF-16 units: "" and 0 for a pasteboard with
+    /// no text, "" for one longer than `limit_units`, which is not read; None when the main thread did not answer in time.
+    fn pasteboard_text(&self, limit_units: usize) -> Option<(String, usize)>;
 }
 
 /// Answers on the tap's thread whether the window must not get the key.
@@ -599,18 +610,12 @@ impl InputBackend for MacBackend {
         self.inner.replace_selection(selected, replacement, final_group)
     }
 
-    fn read_clipboard_text(&self) -> Option<String> {
-        self.inner.read_clipboard_text()
+    fn read_clipboard_text(&self, limit: usize) -> Result<String, BackendError> {
+        self.inner.read_clipboard_text(limit)
     }
 
-    fn inject_text_expansion(
-        &self,
-        erase_chars: usize,
-        text: &str,
-        boundary: Option<&KeyEvent>,
-        late: &[KeyEvent],
-    ) -> Result<i32, BackendError> {
-        self.inner.inject_text_expansion(erase_chars, text, boundary, late)
+    fn inject_text_expansion(&self, expansion: TextExpansion<'_>) -> Result<i32, BackendError> {
+        self.inner.inject_text_expansion(&expansion)
     }
 
     fn input_anchor(&self) -> Option<ScreenAnchor> {
@@ -1007,83 +1012,89 @@ impl Inner {
         outcome.and_then(|held| released.map(|_| held))
     }
 
-    fn read_clipboard_text(&self) -> Option<String> {
-        let board = self.api.pasteboard()?;
-        let saved = board.read_pasteboard(CLIPBOARD_SNAPSHOT_MAX_BYTES);
-        for item in &saved.items {
-            for (kind, bytes) in item {
-                if kind == "public.utf8-plain-text" || kind == "NSStringPboardType" {
-                    let text = String::from_utf8_lossy(bytes);
-                    return Some(text.chars().take(ks_config::constants::SNIPPET_MAX_CHARACTERS).collect());
-                }
-            }
-        }
-        None
-    }
-
-    fn inject_text_expansion(
-        &self,
-        erase_chars: usize,
-        text: &str,
-        boundary: Option<&KeyEvent>,
-        late: &[KeyEvent],
-    ) -> Result<i32, MacBackendError> {
-        let outcome = self.inject_text_expansion_inner(erase_chars, text, boundary, late);
-        let released = self.release_input();
-        outcome?;
-        released
-    }
-
-    fn inject_text_expansion_inner(
-        &self,
-        erase_chars: usize,
-        text: &str,
-        boundary: Option<&KeyEvent>,
-        late: &[KeyEvent],
-    ) -> Result<(), MacBackendError> {
+    /// The pasteboard's text for `{clipboard}` (`InputBackend::read_clipboard_text`): its plain text alone, never the
+    /// snapshot of every type a paste keeps. `pasteboard_text` counts UTF-16 units, two to a character at most: a text of
+    /// more is not even read.
+    fn read_clipboard_text(&self, limit: usize) -> Result<String, MacBackendError> {
         let Some(board) = self.api.pasteboard() else {
-            return Err(failed("macOS не предоставила доступ к буферу обмена для вставки сокращения"));
+            return Err(not_expanded("Буфер обмена здесь не читается"));
+        };
+        let Some((text, units)) = board.pasteboard_text(limit * 2) else {
+            return Err(not_expanded("Буфер обмена не ответил вовремя"));
+        };
+        if units > limit * 2 || pystr::len(&text) > limit {
+            return Err(not_expanded(format!("В буфере обмена больше {limit} символов")));
+        }
+        Ok(text)
+    }
+
+    /// Put the text of an abbreviation in place of its keys (`InputBackend::inject_text_expansion`); how many keys held
+    /// meanwhile were typed again.
+    ///
+    /// The text is pasted with Cmd+V, as a selection hotkey's result is where its field cannot be written: a key of a Mac
+    /// layout types one character, and many a character of a text (a dash, an arrow, a line feed) has none. The Backspaces,
+    /// Cmd+V, the boundary and the keys typed after it go in one post, which the window reads in that order, so nothing is
+    /// left between the abbreviation erased and the keys after it typed again. The pasteboard is borrowed before anything
+    /// is erased and comes back once the keys are let go (`give_back_pasteboard`). A terminal gets no text of several
+    /// lines: a line feed pasted there runs the line before it as a command.
+    fn inject_text_expansion(&self, expansion: &TextExpansion<'_>) -> Result<i32, MacBackendError> {
+        let mut borrowed = None;
+        let outcome = self.inject_text_expansion_inner(expansion, &mut borrowed);
+        let released = self.release_input();
+        if let Some((board, saved, ours)) = borrowed {
+            self.give_back_pasteboard(board, &saved, ours);
+        }
+        outcome.and(released)
+    }
+
+    fn inject_text_expansion_inner<'a>(
+        &'a self,
+        expansion: &TextExpansion<'_>,
+        borrowed: &mut Option<(&'a dyn MacPasteboardAPI, PasteboardContents, i64)>,
+    ) -> Result<(), MacBackendError> {
+        let TextExpansion { erase, text, boundary, late, .. } = *expansion;
+        let application = pystr::casefold(&self.api.active_application());
+        if text.contains('\n') && MAC_TERMINAL_APPLICATIONS.iter().any(|name| application.contains(name)) {
+            return Err(not_expanded("В окне терминала текст из нескольких строк не вставляется: строки выполнились бы как команды"));
+        }
+        let Some(board) = self.api.pasteboard() else {
+            return Err(not_expanded("Буфер обмена недоступен"));
         };
         let saved = board.read_pasteboard(CLIPBOARD_SNAPSHOT_MAX_BYTES);
         if !saved.complete {
-            return Err(failed("Содержимое буфера обмена нельзя временно сохранить для вставки сокращения"));
+            return Err(not_expanded("Буфер обмена не вернуть таким, как он есть, поэтому текст не вставлен"));
         }
-        let delete_count = erase_chars + usize::from(boundary.is_some()) + late.len();
-        let delete_inputs: Vec<NativeInput> = (0..delete_count)
+        let mut inputs: Vec<NativeInput> = (0..erase + usize::from(boundary.is_some()) + late.len())
             .flat_map(|_| [NativeInput::new(true, MAC_VK_BACKSPACE), NativeInput::new(false, MAC_VK_BACKSPACE)])
             .collect();
-        let boundary_inputs: Vec<NativeInput> =
-            boundary.iter().flat_map(|stroke| self.stroke_inputs(stroke, true, None)).collect();
-        let late_inputs: Vec<NativeInput> =
-            late.iter().flat_map(|stroke| self.stroke_inputs(stroke, false, None)).collect();
+        inputs.extend([
+            NativeInput::new(true, MAC_VK_COMMAND),
+            NativeInput { command: true, ..NativeInput::new(true, MAC_VK_ANSI_V) },
+            NativeInput { command: true, ..NativeInput::new(false, MAC_VK_ANSI_V) },
+            NativeInput::new(false, MAC_VK_COMMAND),
+        ]);
+        inputs.extend(boundary.iter().flat_map(|stroke| self.stroke_inputs(stroke, true, None)));
+        // Typed again as the user's own input, as after a correction.
+        inputs.extend(late.iter().flat_map(|stroke| self.stroke_inputs(stroke, false, None)));
         let _inject_inner = lock(&self.inject_lock);
         if self.pointer_or_focus_moved() {
-            return Err(failed("Место ввода изменилось до замены; текст не изменён"));
+            return Err(not_expanded("Место ввода изменилось до вставки"));
         }
-        let ours = board.put_text(text);
-        let pasted = if ours.is_none() {
-            Err(failed("macOS не положила текст в буфер обмена"))
-        } else {
-            let outcome = self.post_exact(&delete_inputs).and_then(|()| {
-                self.post_exact(&[
-                    NativeInput::new(true, MAC_VK_COMMAND),
-                    NativeInput { command: true, ..NativeInput::new(true, MAC_VK_ANSI_V) },
-                    NativeInput { command: true, ..NativeInput::new(false, MAC_VK_ANSI_V) },
-                    NativeInput::new(false, MAC_VK_COMMAND),
-                ])
-            });
-            if outcome.is_ok() {
-                self.clock.sleep(MACOS_PASTE_RESTORE_DELAY_SECONDS);
-            }
-            outcome
+        let Some(ours) = board.put_text(text) else {
+            return Err(not_expanded("macOS не положила текст в буфер обмена"));
         };
-        let restored = ours.is_some_and(|ours| board.pasteboard_change_count() != ours) || board.write_pasteboard(&saved);
-        pasted?;
-        if !restored {
-            return Err(failed("Буфер обмена не удалось вернуть: в нём остался вставленный текст"));
+        *borrowed = Some((board, saved, ours));
+        self.post_exact(&inputs)
+    }
+
+    /// Give the pasteboard back what it held before the text of an abbreviation, `MACOS_PASTE_RESTORE_DELAY_SECONDS` after
+    /// the paste and only while it still holds that text: anything copied meanwhile is the user's. The text was put in all
+    /// the same, so a pasteboard that could not be given back is no failure of it: the log says so.
+    fn give_back_pasteboard(&self, board: &dyn MacPasteboardAPI, saved: &PasteboardContents, ours: i64) {
+        self.clock.sleep(MACOS_PASTE_RESTORE_DELAY_SECONDS);
+        if board.pasteboard_change_count() == ours && !board.write_pasteboard(saved) {
+            ks_config::logsetup::error(LOGGER, "Буфер обмена не удалось вернуть: в нём остался текст сокращения");
         }
-        self.post_exact(&boundary_inputs)?;
-        self.post_exact(&late_inputs)
     }
 
     fn stroke_inputs(&self, stroke: &KeyEvent, synthetic: bool, group: Option<i32>) -> Vec<NativeInput> {

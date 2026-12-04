@@ -17,6 +17,10 @@ pub const LAYOUT_SWITCH_FAST_POLL_SECONDS: f64 = 0.001;
 /// How long after the request the layout is polled at the finer step; a window that has not taken it by then is busy,
 /// and is asked at the usual step.
 pub const LAYOUT_SWITCH_FAST_POLL_WINDOW_SECONDS: f64 = 0.03;
+/// How long a layout asked of the focused control may take before the window in front is asked as well, once. A control
+/// takes a request at once or not at all (the field of the Windows 11 file dialog took it at once, the dialog dropped
+/// it); a window that has not shown the layout this long after its control was asked is asked itself.
+pub const LAYOUT_SWITCH_WINDOW_FALLBACK_SECONDS: f64 = 0.08;
 /// Windows 11 confirms the layout before its text service has it and loses keys sent at once: `клавиатура ` typed
 /// right after the switch came out as `кла`, and whole after a Backspace burst and 30 ms, or after 100 ms (03.11.2026).
 /// The Backspaces wait with the letters and go in their call (`Inner::inject_correction_inner`): sent before the pause,
@@ -93,6 +97,15 @@ pub const SELECTION_PASTE_CONFIRM_SECONDS: f64 = 1.0;
 /// longer one is taken as this. At it a twelve-letter word with its boundary (26 keys) takes 1.3 s, and the keys of a
 /// correction stay within the bounds of a hold (`ENGINE_HOLD_MAX_MS`, `WITHHELD_ACTION_MAX_MS`) up to 200 keys.
 pub const REMOTE_KEY_INTERVAL_MAX_MS: i64 = 50;
+/// How long the text of an abbreviation stays on the clipboard after its Ctrl+V before the user's clipboard comes back.
+/// Nobody says when the window has read it, and one that reads it after the clipboard came back pastes the user's own
+/// text. Espanso waits 300 ms by default (`restore_clipboard_delay`, espanso.org/docs/configuration/options); half a
+/// second leaves room for a busy window.
+pub const TEXT_EXPANSION_PASTE_SETTLE_SECONDS: f64 = 0.5;
+/// The most keys the text of an abbreviation may take in a window that sends the keys on to another computer, where they
+/// go one to a call (`typing_pace`): its Backspaces, its characters and the keys typed again after it. At the longest
+/// pause (`REMOTE_KEY_INTERVAL_MAX_MS`) that is 8 s, within the bounds of a hold (`ENGINE_HOLD_MAX_MS`).
+pub const TEXT_EXPANSION_REMOTE_MAX_KEYS: usize = 160;
 
 // -------------------------------------------------------------------------------------------------- constants/text.py
 

@@ -49,6 +49,8 @@ struct FakeState {
     known_seqs: Vec<Option<u32>>,
     actions: Vec<bool>,
     post_result: Option<u32>,
+    /// The call of `post_inputs` (from 0) the helper fails.
+    fail_post_at: Option<usize>,
     refuse_checked: bool,
     window: i64,
     owners: HashMap<i64, i64>,
@@ -138,6 +140,9 @@ impl WaylandApi for FakeApi {
         state.posted.push(inputs.to_vec());
         state.known_seqs.push(known_seq);
         state.actions.push(action);
+        if state.fail_post_at == Some(state.posted.len() - 1) {
+            return Err("uinput is gone".to_owned());
+        }
         if known_seq.is_some() && state.refuse_checked {
             return Ok(0);
         }
@@ -1048,60 +1053,96 @@ fn every_key_of_the_table_has_its_name() {
     assert_eq!(select_layout_indices(3, &|_, _, index| ["é", "q", "й"][index.to::<usize>()].to_owned()).ok(), Some((1, 2)));
 }
 
+fn space_key() -> KeyEvent {
+    stroke(EVDEV_KEY_SPACE, " ", &[" ", " "], 0, 0)
+}
+
+fn expansion<'a>(erase: usize, text: &'a str, boundary: Option<&'a KeyEvent>, late: &'a [KeyEvent], paste: bool) -> TextExpansion<'a> {
+    TextExpansion { erase, text, boundary, late, paste }
+}
+
+fn taps(code: u32, count: usize) -> Vec<(bool, u32)> {
+    (0..count).flat_map(|_| [(true, code), (false, code)]).collect()
+}
+
 #[test]
-fn text_expansion_erases_types_multiline_and_handles_hold_errors() {
+fn a_line_is_typed_through_the_helper_and_the_layout_comes_back() {
     let (api, backend, _events) = make();
-    let _ = backend.read_clipboard_text();
-    let boundary = KeyEvent {
-        pressed: true,
-        keycode: EVDEV_KEY_SPACE,
-        key_name: "space".to_owned(),
-        character: " ".to_owned(),
-        characters: vec![" ".to_owned(), " ".to_owned()],
-        group: 0,
-        ..KeyEvent::default()
-    };
-    let late = [KeyEvent {
-        pressed: true,
-        keycode: EVDEV_KEY_Q,
-        key_name: "q".to_owned(),
-        character: "q".to_owned(),
-        characters: vec!["q".to_owned(), "й".to_owned()],
-        group: 0,
-        ..KeyEvent::default()
-    }];
-    // Multi-line EN + RU + newline + tab + boundary + late key switches to RU and restores EN.
-    assert_eq!(backend.inject_text_expansion(2, "q\n\tй", Some(&boundary), &late), Ok(0));
-    let all_posted: Vec<(bool, u32)> = api.st().posted.iter().flatten().copied().collect();
-    assert!(all_posted.contains(&(true, EVDEV_KEY_BACKSPACE)));
-    assert!(all_posted.contains(&(true, EVDEV_KEY_ENTER)));
-    assert!(all_posted.contains(&(true, EVDEV_KEY_TAB)));
-    assert_eq!(api.st().switch_requests, vec![RU, EN]);
-
-    // Leading character in alternate layout switches before any typing (`known_seq.is_some()`).
+    let (boundary, late) = (space_key(), [letter(EVDEV_KEY_Q)]);
+    // The abbreviation, the boundary and the key after it are erased; the text goes run by run in its layout, the boundary
+    // and that key after it in the layout the window had. The key is the user's: it goes through the filter as typed.
+    assert_eq!(backend.inject_text_expansion(expansion(2, "qй", Some(&boundary), &late, false)), Ok(0));
+    let typed_again = [vec![(true, EVDEV_KEY_Q)], vec![(false, EVDEV_KEY_Q)]];
+    assert_eq!(api.st().posted, [&[taps(EVDEV_KEY_BACKSPACE, 4), taps(EVDEV_KEY_Q, 1), taps(EVDEV_KEY_Q, 1), taps(EVDEV_KEY_SPACE, 1)][..], &typed_again].concat());
+    assert_eq!(api.st().known_seqs, [Some(0), None, None, None, None, None], "only the erase checks that no key came first");
+    assert_eq!(api.st().switch_requests, [RU, EN]);
+    // A text that ends in the window's layout is not switched back to it once more, and one in it is not switched at all.
     api.st().switch_requests.clear();
-    assert_eq!(backend.inject_text_expansion(0, "й", None, &[]), Ok(0));
-    assert_eq!(api.st().switch_requests, vec![RU, EN]);
-
-    // Single-layout expansion keeps active_group == original_group (no restore switch).
+    assert_eq!(backend.inject_text_expansion(expansion(1, "йq", None, &[], false)), Ok(0));
+    assert_eq!(api.st().switch_requests, [RU, EN]);
     api.st().switch_requests.clear();
+    // Keys held meanwhile are checked from the hold on.
     backend.hold_input();
-    assert_eq!(backend.inject_text_expansion(1, "q", None, &[]), Ok(0));
+    backend.inner.state().hold_known_seq = SEQ_THIRD;
+    api.st().known_seqs.clear();
+    assert_eq!(backend.inject_text_expansion(expansion(1, "q", None, &[], false)), Ok(0));
     assert!(api.st().switch_requests.is_empty());
+    assert_eq!(api.st().known_seqs, [Some(SEQ_THIRD), None]);
+}
 
-    // Untypable character fails cleanly and releases hold.
-    assert!(backend.inject_text_expansion(1, "€", None, &[]).is_err());
-
-    // Broken hold, pointer move, or changed focus aborts before typing.
+#[test]
+fn a_text_that_needs_the_clipboard_is_refused_on_wayland() {
+    let (api, backend, _events) = make();
+    assert_eq!(backend.read_clipboard_text(100), Err(refused("На Wayland буфер обмена программе недоступен")));
+    let cases = [
+        ("q\nй", false, "На Wayland буфер обмена программе недоступен: текст из нескольких строк не вставляется"),
+        ("q", true, "На Wayland буфер обмена программе недоступен: текст из него не вставляется"),
+        ("€", false, "На Wayland буфер обмена программе недоступен, а символов этого текста нет в раскладках клавиатуры"),
+    ];
+    for (text, paste, message) in cases {
+        assert_eq!(backend.inject_text_expansion(expansion(1, text, None, &[], paste)), Err(refused(message)));
+    }
+    // What stops it before the erase changes nothing on screen.
     backend.hold_input();
     backend.inner.state().hold_broken = true;
-    assert!(backend.inject_text_expansion(1, "q", None, &[]).is_err());
-
+    assert_eq!(backend.inject_text_expansion(expansion(1, "q", None, &[], false)), Err(refused(INPUT_AHEAD_ERROR)));
+    let moved = Err(refused("Место ввода изменилось до замены; текст не изменён"));
     backend.hold_input();
     backend.inner.state().pointer_epoch += 1;
-    assert!(backend.inject_text_expansion(1, "q", None, &[]).is_err());
-
+    assert_eq!(backend.inject_text_expansion(expansion(1, "q", None, &[], false)), moved);
     backend.hold_input();
     api.st().window = WINDOW + 9;
-    assert!(backend.inject_text_expansion(1, "q", None, &[]).is_err());
+    assert_eq!(backend.inject_text_expansion(expansion(1, "q", None, &[], false)), moved);
+    assert!(api.st().posted.is_empty());
+    // Layouts that are not known.
+    let (api, backend, _events) = make();
+    api.st().names = vec!["us".to_owned()];
+    assert!(matches!(backend.inject_text_expansion(expansion(1, "q", None, &[], false)), Err(BackendError::Refused(_))));
+    assert!(api.st().posted.is_empty());
+}
+
+#[test]
+fn a_failure_midway_brings_back_the_layout_and_the_keys_after_the_abbreviation() {
+    let (boundary, late) = (space_key(), [letter(EVDEV_KEY_Q)]);
+    let after = [taps(EVDEV_KEY_SPACE, 1), vec![(true, EVDEV_KEY_Q)], vec![(false, EVDEV_KEY_Q)]];
+    // The other layout is refused: the layout stayed, and the boundary and the key after it are typed again.
+    let (api, backend, _events) = make();
+    api.st().accept_switch = false;
+    assert_eq!(
+        backend.inject_text_expansion(expansion(1, "qй", Some(&boundary), &late, false)),
+        Err(failed("Среда Wayland отклонила запрос смены раскладки"))
+    );
+    assert_eq!(api.st().posted, [&[taps(EVDEV_KEY_BACKSPACE, 3), taps(EVDEV_KEY_Q, 1)][..], &after].concat());
+    assert_eq!(api.st().switch_requests, [RU]);
+    // The helper fails in the other layout: the layout comes back before the boundary.
+    let (api, backend, _events) = make();
+    api.st().fail_post_at = Some(2);
+    assert_eq!(backend.inject_text_expansion(expansion(1, "qй", Some(&boundary), &late, false)), Err(failed("uinput is gone")));
+    assert_eq!(api.st().switch_requests, [RU, EN]);
+    assert_eq!(api.st().posted[3..], after);
+    // A key reached the application first: nothing was erased, and nothing is typed again.
+    let (api, backend, _events) = make();
+    api.st().refuse_checked = true;
+    assert_eq!(backend.inject_text_expansion(expansion(1, "q", Some(&boundary), &late, false)), Err(failed(INPUT_AHEAD_ERROR)));
+    assert_eq!(api.st().posted, [taps(EVDEV_KEY_BACKSPACE, 3)]);
 }

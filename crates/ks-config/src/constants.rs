@@ -2,6 +2,7 @@
 //! comes from is named on top of it).
 
 use crate::settings_file::{HistoryLimit, setting_keys};
+use crate::snippets::DatePart;
 
 // ---- constants/units.py
 pub const BYTES_PER_KIBIBYTE: u64 = 1024;
@@ -29,10 +30,39 @@ pub const LEGACY_RULE_CONFIRMATIONS_REQUIRED: i64 = 2;
 pub const SETTINGS_FILE_NAME: &str = "config.json";
 pub const HISTORY_FILE_NAME: &str = "history.jsonl";
 pub const LEARNING_FILE_NAME: &str = "learning.json";
+/// The abbreviations of the text expander and the text each expands into (`snippets::SnippetStore`).
 pub const SNIPPETS_FILE_NAME: &str = "snippets.json";
 pub const SNIPPETS_STORE_SCHEMA_VERSION: i64 = 1;
-/// Maximum length of a single text snippet expansion in Unicode scalar values.
+/// The file is written under this suffix first and then put in place of the old one, so that a write cut short leaves
+/// the old file whole.
+pub const SNIPPETS_WRITE_SUFFIX: &str = ".saving";
+/// The longest text an abbreviation expands into, the content of the clipboard included, in characters.
 pub const SNIPPET_MAX_CHARACTERS: usize = 4096;
+/// The longest abbreviation, in characters. The engine keeps one character more of what was typed since the last space
+/// (`EngineCore::snippet_keys`), to see what stands before the longest one.
+pub const SNIPPET_TRIGGER_MAX_CHARACTERS: usize = 64;
+/// The placeholders of an expansion, each by its English and Russian name (`snippets::render_snippet`).
+pub const SNIPPET_DATE_NAMES: [&str; 2] = ["date", "дата"];
+pub const SNIPPET_TIME_NAMES: [&str; 2] = ["time", "время"];
+pub const SNIPPET_DATETIME_NAMES: [&str; 2] = ["datetime", "датавремя"];
+pub const SNIPPET_CLIPBOARD_NAMES: [&str; 2] = ["clipboard", "буфер"];
+/// What `{date}`, `{time}` and `{datetime}` stand for, in the letters of `{date:…}` (`SNIPPET_DATE_FIELDS`).
+pub const SNIPPET_DATE_FORMAT: &str = "DD.MM.YYYY";
+pub const SNIPPET_TIME_FORMAT: &str = "HH:mm";
+pub const SNIPPET_DATETIME_FORMAT: &str = "DD.MM.YYYY HH:mm";
+/// The letters `{date:…}` replaces, the longest first, each with the part of the moment it stands for and the number of
+/// digits it is written in.
+pub const SNIPPET_DATE_FIELDS: [(&str, DatePart, usize); 7] = [
+    ("YYYY", DatePart::Year, 4),
+    ("YY", DatePart::ShortYear, 2),
+    ("MM", DatePart::Month, 2),
+    ("DD", DatePart::Day, 2),
+    ("HH", DatePart::Hour, 2),
+    ("mm", DatePart::Minute, 2),
+    ("ss", DatePart::Second, 2),
+];
+/// The two-digit year of `YY` is the year modulo this.
+pub const SNIPPET_SHORT_YEAR_MODULUS: i32 = 100;
 pub const PERSONAL_WORDS_FILE_NAME: &str = "personal-words.json";
 /// What the one-time hints remember (`ks_ui::hints`): the version that ran last and the hints already shown. It is
 /// not a setting, so a reset of the settings shows none of them again.
