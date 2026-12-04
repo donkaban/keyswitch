@@ -795,6 +795,9 @@ impl Ui {
         let dpi = self.dpi.get();
         let key = w32::solid_brush(crate::windows_ui_model::backdrop_key(dark, self.backdrop.get()));
         *self.resources.borrow_mut() = Some(Resources { fonts: Fonts::new(dpi), brushes: Brushes::new(palette(dark)), key });
+        // The frame takes the colours of the new look at once: after a material was given up it kept the black that had
+        // let the material through, and showed it for as long as the controls took to make.
+        w32::erase_now(self.window);
         self.actions.borrow_mut().clear();
         self.build_sidebar();
         let active = self.active.get();

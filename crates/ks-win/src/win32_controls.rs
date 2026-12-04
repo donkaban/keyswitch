@@ -23,7 +23,7 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    InvalidateRect,
+    InvalidateRect, RDW_ERASE, RDW_ERASENOW, RDW_INVALIDATE, RedrawWindow,
     BLACK_BRUSH, ClientToScreen, CreateFontIndirectW, CreateFontW, CreatePen, CreateSolidBrush, DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
     DT_VCENTER, DT_WORDBREAK, DeleteObject, DrawFocusRect, DrawTextW, Ellipse, FillRect, GetDC, GetDeviceCaps, GetStockObject,
     GetTextExtentPoint32W, HBRUSH, HFONT, HGDIOBJ, LOGPIXELSY, LineTo, MoveToEx, PS_SOLID, Rectangle, ReleaseDC, SelectObject,
@@ -98,6 +98,13 @@ pub fn client_rect(window: HWND) -> RECT {
 pub fn invalidate(window: HWND) {
     // SAFETY: takes a handle by value; a null rectangle is the whole client area.
     unsafe { InvalidateRect(window, null(), 1) };
+}
+
+/// Erases the whole client area of the window now, before the function returns, rather than when the message loop
+/// next comes to paint it.
+pub fn erase_now(window: HWND) {
+    // SAFETY: takes a handle by value; null rectangle and region are the whole client area.
+    unsafe { RedrawWindow(window, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ERASENOW) };
 }
 
 /// `CreateWindowExW` with a class given by name; the id goes in the menu parameter, as for a child control.
