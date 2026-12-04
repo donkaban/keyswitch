@@ -23,6 +23,7 @@ pub const WAYLAND_UINPUT_VERSION: u32 = 1;
 pub const WAYLAND_UINPUT_MAX_KEYCODE: u32 = 248;
 pub const UI_SET_EVBIT: libc::c_ulong = 0x4004_5564;
 pub const UI_SET_KEYBIT: libc::c_ulong = 0x4004_5565;
+pub const UI_SET_RELBIT: libc::c_ulong = 0x4004_5566;
 pub const UI_SET_LEDBIT: libc::c_ulong = 0x4004_5569;
 pub const UI_DEV_SETUP: libc::c_ulong = 0x405C_5503;
 pub const UI_DEV_CREATE: libc::c_ulong = 0x5501;
@@ -90,6 +91,8 @@ pub const EVDEV_REL_X: u32 = 0x00;
 pub const EVDEV_REL_Y: u32 = 0x01;
 /// The wheels of a pointer, both ways and in high resolution (linux/input-event-codes.h).
 pub const EVDEV_WHEEL_CODES: [u32; 4] = [0x06, 0x08, 0x0b, 0x0c];
+/// Relative axes forwarded by the virtual pointer device for hybrid keyboards (motion and wheels).
+pub const WAYLAND_POINTER_REL_AXES: [u32; 6] = [EVDEV_REL_X, EVDEV_REL_Y, 0x06, 0x08, 0x0b, 0x0c];
 /// A finger down on a touchpad. A touchpad scrolls by its touches, which the compositor turns into a scroll, so a touch
 /// tells as a turn of the wheel does: whatever it does, a modifier held over it was not tapped alone.
 pub const EVDEV_BTN_TOUCH: u32 = 0x14a;
