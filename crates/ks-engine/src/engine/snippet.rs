@@ -156,8 +156,7 @@ impl EngineCore {
         let Some((before, _)) = Self::typed_in_field(&field, typed, &ahead) else {
             return FieldVerdict::Refused("other_text");
         };
-        let field_id = if field.source == "observed" { String::new() } else { field.field_id };
-        FieldVerdict::Shows { field_id, letter_before: before.chars().next_back().is_some_and(char::is_alphanumeric) }
+        FieldVerdict::Shows { field_id: Self::checked_field_id(&field), letter_before: before.chars().next_back().is_some_and(char::is_alphanumeric) }
     }
 
     /// Replace the abbreviation `found` at `boundary`, if nothing stands in the way; whether a plan was made.

@@ -429,11 +429,13 @@ impl MainWindow {
         let controls = RefCell::new(HashMap::new());
         let save_sources = Rc::new(RefCell::new(HashMap::new()));
         let page_heads = RefCell::new(HashMap::new());
+        let wayland = probe.session_type == "wayland";
         let mut builder = Builder {
             services: services.clone(),
             controls: &controls,
             save_sources: save_sources.clone(),
             probe: &probe,
+            wayland,
             pages: PageBuilder { stack: &stack, heads: &page_heads },
         };
         let dashboard = builder.dashboard(&sidebar_detail);
@@ -475,7 +477,6 @@ impl MainWindow {
             manual_entry: exceptions.manual_entry,
             models_group: languages.models,
         };
-        let wayland = probe.session_type == "wayland";
         let this = Rc::new(MainWindow {
             window,
             services,
@@ -1245,6 +1246,8 @@ struct Builder<'a> {
     controls: &'a RefCell<HashMap<String, Control>>,
     save_sources: Rc<RefCell<HashMap<String, glib::SourceId>>>,
     probe: &'a BackendProbe,
+    /// A Wayland session: the hook keeps Enter and Tab back, and nothing can be pasted.
+    wayland: bool,
     pages: PageBuilder<'a>,
 }
 
@@ -1582,7 +1585,8 @@ impl Builder<'_> {
 
         let snippets_group = group_with("Сокращения (расширитель текста)", "Короткое слово раскрывается в заданный текст.");
         // Which keys end an abbreviation: on X11 the hook only watches, and an Enter or a Tab reaches the window first.
-        for spec in snippet_settings(self.probe.session_type == "wayland", self.probe.session_type != "wayland") {
+        let wayland = self.wayland;
+        for spec in snippet_settings(wayland, !wayland) {
             snippets_group.add(&self.switch_row(&spec.path, &spec.title, &spec.description));
         }
         let snippets_status = action_row("Сокращения пользователя", &snippet_count_text(self.services.engine.snippets.count()));
@@ -1618,7 +1622,7 @@ impl Builder<'_> {
             .child(&snippet_replacement)
             .build();
         editor_box.append(&scroll);
-        let template_hint = gtk::Label::builder().label(snippet_template_hint(self.probe.session_type != "wayland")).xalign(0.0).wrap(true).build();
+        let template_hint = gtk::Label::builder().label(snippet_template_hint(!wayland)).xalign(0.0).wrap(true).build();
         styled(&template_hint, "muted");
         editor_box.append(&template_hint);
         let editor_row = adw::PreferencesRow::builder().activatable(false).child(&editor_box).build();

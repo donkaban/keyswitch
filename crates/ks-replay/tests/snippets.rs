@@ -6,12 +6,15 @@ use std::sync::Arc;
 
 use ks_backend::KeyEvent;
 use ks_backend::constants::SHIFT_MASK;
-use ks_config::constants::{DETECTION_CONTEXT_READ_FIELD, ENABLED, GENERAL_SNIPPETS};
+use ks_backend::field_context::{FieldContext, FieldReader};
+use ks_config::constants::{DETECTION_CONTEXT_POLICY, DETECTION_CONTEXT_READ_FIELD, ENABLED, GENERAL_SNIPPETS};
 use ks_config::logsetup::{LocalTime, set_local_clock};
+use ks_config::selection_commands::{PendingSelection, SelectionCommand};
 use ks_config::snippets::SnippetStore;
-use ks_engine::engine::KeySwitchEngine;
+use ks_engine::constants::{SNIPPET_PLAN_MODE, TYPO_PLAN_MODE};
+use ks_engine::engine::{CorrectionPlan, EngineCore, FieldWait, KeySwitchEngine, PlanRef, WaitingContextWord};
 use ks_engine::engine_loader::{Build, DeferredEngine, Post};
-use ks_replay::harness::{Bundle, KEYS, PAUSE_KEYCODE, Session};
+use ks_replay::harness::{Bundle, CaretReader, KEYS, PAUSE_KEYCODE, Session};
 
 fn fixed_clock() -> LocalTime {
     LocalTime { year: 2026, month: 12, day: 2, hour: 14, minute: 35, second: 9, millisecond: 0 }
@@ -92,6 +95,42 @@ fn undo(session: &mut Session) {
     session.core.schedule_undo_hotkey(i64::from(PAUSE_KEYCODE));
     session.handle(KeyEvent { pressed: false, keycode: PAUSE_KEYCODE, key_name: "Pause".to_owned(), ..KeyEvent::default() });
     session.idle(1.0);
+}
+
+/// The key of `character` pressed and not yet let go: an abbreviation it ends waits for it to come up.
+fn press(session: &mut Session, character: char) -> KeyEvent {
+    let event = key(session, character);
+    session.backend.type_key(&event);
+    session.handle(event.clone());
+    event
+}
+
+/// Whether the abbreviation before the key held down is to be replaced as it comes up.
+fn expands(session: &Session) -> bool {
+    session.core.pending.as_ref().is_some_and(|plan| plan.mode == SNIPPET_PLAN_MODE)
+}
+
+/// The editor's field as a reader of another kind gives it: with text selected, or built from the keys it saw (`source`).
+struct OtherReader {
+    caret: CaretReader,
+    selection: bool,
+    source: &'static str,
+}
+
+impl FieldReader for OtherReader {
+    fn read(&self, application: &str, window: i64) -> Option<FieldContext> {
+        self.caret.read(application, window).map(|field| FieldContext { selection: self.selection, source: self.source.to_owned(), ..field })
+    }
+}
+
+/// The word that waits for the word after it (`jr`, which the next word decides).
+fn waiting(core: &mut EngineCore) -> &mut WaitingContextWord {
+    core.context_waiting.as_mut().expect("the word waits for the next")
+}
+
+/// A plan of nothing, which only takes the place of one the engine would have.
+fn no_plan() -> PlanRef {
+    Arc::new(CorrectionPlan::new(Vec::new(), None, 0, 1, String::new(), String::new(), 1.0, "editor"))
 }
 
 #[test]
@@ -314,5 +353,151 @@ fn the_store_is_given_to_the_engine_and_the_hook_keeps_enter_back_for_it() {
     let deferred = DeferredEngine::with_snippets(build, learning, snippets.clone(), true, post, false);
     assert_eq!(deferred.snippets.count(), 1);
     deferred.stop();
+    bundle.clean();
+}
+
+#[test]
+fn a_key_that_types_no_character_forgets_the_keys_and_only_the_last_ones_are_kept() {
+    let mut bundle = Bundle::load(None);
+    let snippets = store(&[("addr", "Москва"), (";sig", "Подпись")]);
+    let mut session = field(&mut bundle, &snippets, 0);
+    // A function key may move the caret or change the text: the keys before it are no part of what follows.
+    strike(&mut session, "ad");
+    session.tap_named("F5");
+    strike(&mut session, "dr ");
+    assert_eq!(shown(&session), "addr ");
+    // One key past the longest abbreviation is kept; an abbreviation of signs needs no start, and a digit before it
+    // leaves it whole.
+    let digits = "1234567890".repeat(7);
+    strike(&mut session, &format!("{digits};sig "));
+    assert_eq!(shown(&session), format!("addr {digits}Подпись "));
+    bundle.give_back(session);
+    bundle.clean();
+}
+
+#[test]
+fn an_abbreviation_is_not_replaced_while_the_engine_waits_for_something_else() {
+    let mut bundle = Bundle::load(None);
+    let snippets = store(&[(";sig", "Подпись")]);
+    let mut session = field(&mut bundle, &snippets, 0);
+    let states: [(&str, fn(&mut EngineCore)); 5] = [
+        ("a correction waits for its key to come up", |core| core.pending = Some(no_plan())),
+        ("a correction waits for its field", |core| core.field_wait = Some(FieldWait { plan: no_plan(), learning_prompt: None, deadline: f64::MAX, presses: 0, rolled: 0 })),
+        ("a selection command waits for its key", |core| core.selection_pending = Some(PendingSelection { command: SelectionCommand::Layout, deadline: f64::MAX })),
+        ("an Enter waits for its correction", |core| {
+            core.deferred_action = Some(Arc::new(KeyEvent { pressed: true, keycode: 36, key_name: "Return".to_owned(), deferred: true, window: 1, ..KeyEvent::default() }));
+        }),
+        ("the @ of a mention is shown", |core| core.mention_shown = Some(Arc::new(KeyEvent::default()))),
+    ];
+    for (state, enter) in states {
+        strike(&mut session, ";sig");
+        enter(&mut session.core);
+        let space = press(&mut session, ' ');
+        assert!(!expands(&session), "{state}");
+        session.core.pending = None;
+        session.core.field_wait = None;
+        session.core.selection_pending = None;
+        session.core.deferred_action = None;
+        session.core.mention_shown = None;
+        session.handle(KeyEvent { pressed: false, ..space });
+    }
+    assert_eq!(shown(&session), ";sig ".repeat(states.len()));
+    bundle.give_back(session);
+    bundle.clean();
+}
+
+#[test]
+fn the_field_read_at_the_abbreviation_says_whether_it_is_replaced_and_what_to_check() {
+    let mut bundle = Bundle::load(None);
+    let snippets = store(&[(";sig", "Подпись")]);
+    let mut session = field(&mut bundle, &snippets, 0);
+    // A password field is asked about as a word begins; one that turns out to be one only where the abbreviation ends
+    // is found by the read there.
+    strike(&mut session, ";sig");
+    session.backend.set_sensitive(true);
+    strike(&mut session, " ");
+    assert_eq!(shown(&session), ";sig ");
+    session.backend.set_sensitive(false);
+    session.pointer();
+    // Text selected in the field: what is typed replaces it, and the abbreviation is not the text before the caret.
+    let backend = session.backend.clone();
+    let caret = || CaretReader { backend: backend.clone() };
+    session.core.context_policy.reader = Some(Arc::new(OtherReader { caret: caret(), selection: true, source: "uia" }));
+    strike(&mut session, ";sig ");
+    assert_eq!(shown(&session), ";sig ;sig ");
+    // A field built from the keys the reader saw shows nothing to check again before the text goes in.
+    session.core.context_policy.reader = Some(Arc::new(OtherReader { caret: caret(), selection: false, source: "observed" }));
+    strike(&mut session, ";sig");
+    let space = press(&mut session, ' ');
+    assert_eq!(session.core.pending.as_ref().map(|plan| plan.context_field.clone()), Some(String::new()));
+    session.handle(KeyEvent { pressed: false, ..space });
+    assert_eq!(shown(&session), ";sig ;sig Подпись ");
+    bundle.give_back(session);
+    bundle.clean();
+}
+
+#[test]
+fn a_waiting_word_is_decided_with_the_abbreviation_only_where_nothing_came_between_them() {
+    let mut bundle = Bundle::load(None);
+    let snippets = store(&[(";sig", "Подпись")]);
+    let changes: [(&str, fn(&mut EngineCore)); 9] = [
+        ("a key that kept nothing came after the space", |core| core.snippet_start = false),
+        ("another space came after it", |core| core.snippet_after = None),
+        ("the word was converted at its space", |core| waiting(core).converted = true),
+        ("the word began after the caret moved", |core| waiting(core).after_caret_move = true),
+        ("its time to wait is over", |core| waiting(core).deadline = -1.0),
+        ("another window", |core| waiting(core).window += 1),
+        ("another program", |core| {
+            let word = waiting(core);
+            word.plan = Arc::new(CorrectionPlan { application: "other".to_owned(), ..(*word.plan).clone() });
+        }),
+        ("the word was typed in both layouts", |core| {
+            let word = waiting(core);
+            word.plan = Arc::new(CorrectionPlan { source_group: 1, ..(*word.plan).clone() });
+        }),
+        ("the context model only watches", |core| core.settings.write(DETECTION_CONTEXT_POLICY, "shadow".to_owned(), false).expect("in memory")),
+    ];
+    for (change, make) in changes {
+        let mut session = field(&mut bundle, &snippets, 0);
+        strike(&mut session, "jr ;sig");
+        make(&mut session.core);
+        strike(&mut session, " ");
+        assert_eq!(shown(&session), "jr Подпись ", "{change}");
+        bundle.give_back(session);
+    }
+    // Decided as at the end of a line, a word may stay as typed: `qr` (`йк`) waits at its space and is left at an Enter.
+    let mut session = field(&mut bundle, &snippets, 0);
+    strike(&mut session, "qr ");
+    assert!(session.core.context_waiting.is_some(), "`qr` waits for the word after it");
+    strike(&mut session, ";sig ");
+    assert_eq!(shown(&session), "qr Подпись ");
+    bundle.give_back(session);
+    bundle.clean();
+}
+
+#[test]
+fn a_correction_that_leaves_signs_after_the_word_or_types_other_keys_leaves_nothing_kept() {
+    let mut bundle = Bundle::load(None);
+    let snippets = store(&[("addr", "Москва")]);
+    let mut session = field(&mut bundle, &snippets, 0);
+    // Converted while it is typed, the word stays its keys, read in the layout it went to.
+    strike(&mut session, "hello");
+    let word = session.core.snippet_keys.clone();
+    let convert = CorrectionPlan { automatic: false, mode: "manual", ..CorrectionPlan::new(word.clone(), None, 0, 1, "hello".to_owned(), "руддщ".to_owned(), 1.0, "editor") };
+    assert!(session.core.execute_correction(Arc::new(convert.clone()), None));
+    assert_eq!(session.core.snippet_keys.len(), word.len());
+    // A typo correction types other keys than those kept.
+    let typo = CorrectionPlan { mode: TYPO_PLAN_MODE, replaced_strokes: word.clone(), ..convert.clone() };
+    assert!(session.core.execute_correction(Arc::new(typo), None));
+    assert!(session.core.snippet_keys.is_empty(), "a typo correction");
+    bundle.give_back(session);
+    // A word converted at a pause with a sign typed after it (`rfr,`): the sign stays after the word, typed again.
+    let mut paused = field(&mut bundle, &snippets, 0);
+    strike(&mut paused, "rfr,");
+    paused.idle(3.0);
+    assert_eq!(shown(&paused), "как,");
+    assert_eq!(paused.core.last_correction.as_ref().map(|plan| (plan.trailing.len(), plan.boundary.is_none())), Some((1, true)));
+    assert!(paused.core.snippet_keys.is_empty(), "signs after the word");
+    bundle.give_back(paused);
     bundle.clean();
 }
