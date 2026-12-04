@@ -154,11 +154,23 @@ impl RawInputEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceRole {
     Keyboard,
+    /// A keyboard that also advertises relative pointer axes and mouse buttons (for example Logitech MX Keys on a
+    /// Unifying receiver, or a keyboard with a trackpoint/mouse): grabbed for keyboard interception while forwarding
+    /// relative pointer and mouse button events through a virtual pointer uinput device.
+    Hybrid,
     Pointer,
     Ignore,
 }
 
-/// Classify an evdev node as a physical keyboard to grab, passive pointer, or ignored.
+impl DeviceRole {
+    /// Whether the device carries a full keyboard and is grabbed by the helper.
+    #[must_use]
+    pub fn is_keyboard(self) -> bool {
+        matches!(self, DeviceRole::Keyboard | DeviceRole::Hybrid)
+    }
+}
+
+/// Classify an evdev node as a physical keyboard to grab, hybrid keyboard+pointer, passive pointer, or ignored.
 #[must_use]
 pub fn classify_input_device(info: &InputDeviceInfo) -> DeviceRole {
     if !info.ev_bits.contains(&EV_KEY) {
@@ -176,14 +188,18 @@ pub fn classify_input_device(info: &InputDeviceInfo) -> DeviceRole {
         return DeviceRole::Ignore;
     }
     let has_multitouch = info.ev_bits.contains(&EV_ABS) && info.abs_bits.contains(&EVDEV_ABS_MT_POSITION_X);
+    let has_keyboard_keys = !has_multitouch && EVDEV_REQUIRED_KEYBOARD_KEYS.iter().all(|key| info.key_bits.contains(key));
     let has_rel_mouse = info.ev_bits.contains(&EV_REL)
         && info.rel_bits.contains(&EVDEV_REL_X)
         && info.rel_bits.contains(&EVDEV_REL_Y)
         && info.key_bits.contains(&EVDEV_BTN_MOUSE);
+    if has_keyboard_keys && has_rel_mouse {
+        return DeviceRole::Hybrid;
+    }
     if has_rel_mouse {
         return DeviceRole::Pointer;
     }
-    if !has_multitouch && EVDEV_REQUIRED_KEYBOARD_KEYS.iter().all(|key| info.key_bits.contains(key)) {
+    if has_keyboard_keys {
         return DeviceRole::Keyboard;
     }
     if info.key_bits.contains(&EVDEV_BTN_MOUSE) {
@@ -196,6 +212,7 @@ pub fn classify_input_device(info: &InputDeviceInfo) -> DeviceRole {
 /// `ErrorKind::PermissionDenied`.
 pub trait HelperOs {
     fn create_uinput(&mut self) -> io::Result<i32>;
+    fn create_pointer_uinput(&mut self) -> io::Result<i32>;
     fn destroy_uinput(&mut self, fd: i32) -> io::Result<()>;
     fn write_uinput(&mut self, fd: i32, events: &[(u32, u32, i32)]) -> io::Result<()>;
     fn read_uinput_leds(&mut self, fd: i32) -> io::Result<Vec<(u32, i32)>>;
@@ -263,12 +280,16 @@ pub struct WaylandInputHelper<'a> {
     repeat_delay_ms: u32,
     reader: FrameReader,
     uinput_fd: Option<i32>,
+    pointer_uinput_fd: Option<i32>,
     inotify_fd: Option<i32>,
     keyboards: Vec<(i32, String)>,
+    hybrid_fds: HashSet<i32>,
     grabbed_fds: HashSet<i32>,
     pointers: Vec<(i32, String)>,
     device_keys_down: HashMap<i32, HashSet<u32>>,
+    device_buttons_down: HashMap<i32, HashSet<u32>>,
     passed_keys: HashSet<u32>,
+    passed_buttons: HashSet<u32>,
     press_started: HashMap<u32, f64>,
     repeat_notified: HashSet<u32>,
     key_queue: VecDeque<QueuedKey>,
@@ -295,12 +316,16 @@ impl<'a> WaylandInputHelper<'a> {
             repeat_delay_ms,
             reader: FrameReader::new(),
             uinput_fd: None,
+            pointer_uinput_fd: None,
             inotify_fd: None,
             keyboards: Vec::new(),
+            hybrid_fds: HashSet::new(),
             grabbed_fds: HashSet::new(),
             pointers: Vec::new(),
             device_keys_down: HashMap::new(),
+            device_buttons_down: HashMap::new(),
             passed_keys: HashSet::new(),
+            passed_buttons: HashSet::new(),
             press_started: HashMap::new(),
             repeat_notified: HashSet::new(),
             key_queue: VecDeque::new(),
@@ -624,6 +649,15 @@ impl<'a> WaylandInputHelper<'a> {
         self.os.write_uinput(fd, &[(EV_KEY, code, if pressed { KEY_VALUE_PRESS } else { KEY_VALUE_RELEASE }), (EV_SYN, SYN_REPORT, 0)])
     }
 
+    fn flush_pointer_events(&mut self, pointer_fd: i32, events: &mut Vec<(u32, u32, i32)>) -> io::Result<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        events.push((EV_SYN, SYN_REPORT, 0));
+        let batch = std::mem::take(events);
+        self.os.write_uinput(pointer_fd, &batch)
+    }
+
     fn read_keyboard(&mut self, fd: i32) -> io::Result<()> {
         let events = match self.os.read_events(fd) {
             Ok(events) => events,
@@ -634,7 +668,39 @@ impl<'a> WaylandInputHelper<'a> {
         }
         let now = self.os.monotonic();
         self.device_keys_down.entry(fd).or_default();
+        let pointer_fd = if self.hybrid_fds.contains(&fd) { self.pointer_uinput_fd } else { None };
+        let mut pointer_events: Vec<(u32, u32, i32)> = Vec::new();
+        let mut turned = None;
         for event in events {
+            if let Some(pointer_fd) = pointer_fd {
+                if event.ev_type == EV_REL {
+                    pointer_events.push((EV_REL, event.code, event.value));
+                    if EVDEV_WHEEL_CODES.contains(&event.code) {
+                        turned = Some(event.timestamp_ms());
+                    }
+                    continue;
+                }
+                if event.ev_type == EV_SYN && event.code == SYN_REPORT {
+                    self.flush_pointer_events(pointer_fd, &mut pointer_events)?;
+                    continue;
+                }
+                if event.ev_type == EV_KEY && (EVDEV_BTN_MOUSE..=EVDEV_BTN_TASK).contains(&event.code) {
+                    if event.value == KEY_VALUE_PRESS {
+                        self.device_buttons_down.entry(fd).or_default().insert(event.code);
+                        self.passed_buttons.insert(event.code);
+                        pointer_events.push((EV_KEY, event.code, KEY_VALUE_PRESS));
+                        self.send(HELPER_MSG_POINTER, &event.timestamp_ms().to_be_bytes())?;
+                    } else if event.value == KEY_VALUE_RELEASE {
+                        self.device_buttons_down.entry(fd).or_default().remove(&event.code);
+                        // Two such devices share the one virtual pointer: its button goes up when neither holds it.
+                        if !self.device_buttons_down.values().any(|held| held.contains(&event.code)) {
+                            self.passed_buttons.remove(&event.code);
+                            pointer_events.push((EV_KEY, event.code, KEY_VALUE_RELEASE));
+                        }
+                    }
+                    continue;
+                }
+            }
             if event.ev_type != EV_KEY {
                 continue;
             }
@@ -665,6 +731,12 @@ impl<'a> WaylandInputHelper<'a> {
                 self.repeat_notified.remove(&code);
                 self.enqueue_physical_key(QueuedKey { pressed: false, code, timestamp_ms: event.timestamp_ms() })?;
             }
+        }
+        if let Some(pointer_fd) = pointer_fd {
+            self.flush_pointer_events(pointer_fd, &mut pointer_events)?;
+        }
+        if let Some(timestamp) = turned {
+            self.send(HELPER_MSG_WHEEL, &timestamp.to_be_bytes())?;
         }
         Ok(())
     }
@@ -742,11 +814,15 @@ impl<'a> WaylandInputHelper<'a> {
             self.press_started.clear();
             self.repeat_notified.clear();
             self.release_all_passed_keys();
+            self.release_all_passed_buttons();
             let grabbed: Vec<i32> = self.grabbed_fds.iter().copied().collect();
             for fd in grabbed {
                 let _ = self.os.ungrab_device(fd);
                 if let Some(down) = self.device_keys_down.get_mut(&fd) {
                     down.clear();
+                }
+                if let Some(buttons) = self.device_buttons_down.get_mut(&fd) {
+                    buttons.clear();
                 }
             }
             self.grabbed_fds.clear();
@@ -770,8 +846,16 @@ impl<'a> WaylandInputHelper<'a> {
 
         for info in self.os.list_event_devices() {
             seen_paths.insert(info.path.clone());
-            let role = classify_input_device(&info);
-            if role == DeviceRole::Keyboard && !known_keyboards.iter().any(|(path, _)| *path == info.path) {
+            let mut role = classify_input_device(&info);
+            if role == DeviceRole::Hybrid && self.pointer_uinput_fd.is_none() {
+                // Without a virtual pointer device, grabbing a hybrid node would swallow mouse motion and clicks;
+                // fall back to observing it passively as a pointer.
+                match self.os.create_pointer_uinput() {
+                    Ok(fd) => self.pointer_uinput_fd = Some(fd),
+                    Err(_) => role = DeviceRole::Pointer,
+                }
+            }
+            if role.is_keyboard() && !known_keyboards.iter().any(|(path, _)| *path == info.path) {
                 let fd = match self.os.open_device(&info.path, true) {
                     Ok(fd) => fd,
                     Err(error) if error.kind() == io::ErrorKind::PermissionDenied => match self.os.open_device(&info.path, false) {
@@ -786,6 +870,10 @@ impl<'a> WaylandInputHelper<'a> {
                 };
                 self.keyboards.push((fd, info.path.clone()));
                 self.device_keys_down.insert(fd, HashSet::new());
+                if role == DeviceRole::Hybrid {
+                    self.hybrid_fds.insert(fd);
+                    self.device_buttons_down.insert(fd, HashSet::new());
+                }
                 if self.grab_enabled && !self.grab_keyboard_safely(fd) {
                     self.close_keyboard(fd)?;
                 }
@@ -843,7 +931,9 @@ impl<'a> WaylandInputHelper<'a> {
 
     fn close_keyboard(&mut self, fd: i32) -> io::Result<()> {
         self.keyboards.retain(|(known, _)| *known != fd);
+        self.hybrid_fds.remove(&fd);
         let held = self.device_keys_down.remove(&fd).unwrap_or_default();
+        let held_buttons = self.device_buttons_down.remove(&fd).unwrap_or_default();
         if self.grabbed_fds.remove(&fd) {
             let _ = self.os.ungrab_device(fd);
         }
@@ -853,6 +943,18 @@ impl<'a> WaylandInputHelper<'a> {
         orphaned.sort_unstable();
         for code in orphaned {
             self.emit_physical_key(false, code)?;
+        }
+        if let Some(pointer_fd) = self.pointer_uinput_fd {
+            let still_down: HashSet<u32> = self.device_buttons_down.values().flatten().copied().collect();
+            let mut orphaned_buttons: Vec<u32> =
+                held_buttons.intersection(&self.passed_buttons).filter(|code| !still_down.contains(code)).copied().collect();
+            orphaned_buttons.sort_unstable();
+            let mut events = Vec::new();
+            for code in orphaned_buttons {
+                self.passed_buttons.remove(&code);
+                events.push((EV_KEY, code, KEY_VALUE_RELEASE));
+            }
+            self.flush_pointer_events(pointer_fd, &mut events)?;
         }
         Ok(())
     }
@@ -874,8 +976,21 @@ impl<'a> WaylandInputHelper<'a> {
         let _ = self.os.write_uinput(fd, &events);
     }
 
+    fn release_all_passed_buttons(&mut self) {
+        let Some(fd) = self.pointer_uinput_fd.filter(|_| !self.passed_buttons.is_empty()) else {
+            self.passed_buttons.clear();
+            return;
+        };
+        let mut codes: Vec<u32> = self.passed_buttons.iter().copied().collect();
+        codes.sort_unstable();
+        let events: Vec<(u32, u32, i32)> = codes.into_iter().flat_map(|code| [(EV_KEY, code, KEY_VALUE_RELEASE), (EV_SYN, SYN_REPORT, 0)]).collect();
+        self.passed_buttons.clear();
+        let _ = self.os.write_uinput(fd, &events);
+    }
+
     fn cleanup(&mut self) {
         self.release_all_passed_keys();
+        self.release_all_passed_buttons();
         let keyboards: Vec<i32> = self.keyboards.iter().map(|(fd, _)| *fd).collect();
         for fd in keyboards {
             let _ = self.close_keyboard(fd);
@@ -888,6 +1003,9 @@ impl<'a> WaylandInputHelper<'a> {
             let _ = self.os.close_device(fd);
         }
         if let Some(fd) = self.uinput_fd.take() {
+            let _ = self.os.destroy_uinput(fd);
+        }
+        if let Some(fd) = self.pointer_uinput_fd.take() {
             let _ = self.os.destroy_uinput(fd);
         }
     }
