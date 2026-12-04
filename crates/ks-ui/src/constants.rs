@@ -12,6 +12,14 @@ pub const PAUSE_DELAY_SETTING_STEP_SECONDS: f64 = 0.1;
 /// default is Control+Option+K (`ks_config::constants::MACOS_HOTKEY_DEFAULTS`).
 pub const CONVERT_HOTKEY_NAME: &str = if cfg!(target_os = "macos") { "Control+Option+K" } else { "Pause" };
 
+// ---- the correction sound
+/// The longest a correction sound plays, on every system: a longer file is cut off there, and the next correction cuts
+/// off the sound before it.
+pub const CORRECTION_SOUND_LONGEST_SECONDS: u64 = 5;
+/// The longest file name `PlaySound` of Windows takes: 256 characters with the terminating NUL
+/// (https://learn.microsoft.com/en-us/previous-versions/dd743680(v=vs.85)).
+pub const WINDOWS_SOUND_PATH_MAX_CHARACTERS: usize = 255;
+
 // ---- the one-time hints (`hints`)
 /// A hint at the caret waits until no key has been pressed for this long, so that it never appears in the middle of a
 /// word.

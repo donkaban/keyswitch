@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use ks_backend::InputBackend;
 use ks_config::config::SettingsStore;
-use ks_config::constants::HINTS_SETTING;
+use ks_config::constants::{GENERAL_SOUND_FILE, HINTS_SETTING};
 use ks_config::history::{HistoryStore, history_limit};
 use ks_config::indicator::normalize_indicator_style;
 use ks_config::learning::LearningStore;
@@ -350,7 +350,7 @@ fn attach_engine(services: &Arc<Services>, wants_caret: Arc<AtomicBool>) {
                     (
                         setting_bool(settings, "general.notifications", true),
                         setting_bool(settings, "general.sound", false),
-                        settings.get("general.sound_file").and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default(),
+                        settings.get(GENERAL_SOUND_FILE.path()).and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default(),
                     )
                 }) else {
                     return;
@@ -360,7 +360,8 @@ fn attach_engine(services: &Arc<Services>, wants_caret: Arc<AtomicBool>) {
                     notify(title, &message);
                 }
                 if sound {
-                    play_correction_sound(&sound_file);
+                    // A file that does not play gives the system's sound; the settings window's «Проверить» says why.
+                    let _played = play_correction_sound(&sound_file);
                 }
             }));
         }));

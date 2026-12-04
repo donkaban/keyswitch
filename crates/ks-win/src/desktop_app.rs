@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use ks_config::config::SettingsStore;
+use ks_config::constants::GENERAL_SOUND_FILE;
 use ks_config::history::{HistoryStore, data_dir, history_limit};
 use ks_config::indicator::normalize_indicator_style;
 use ks_config::logsetup::{self, LocalTime};
@@ -427,8 +428,9 @@ impl App {
             self.balloon_hint.set(None);
         }
         if setting_bool(&self.settings, "general.sound", false) {
-            let sound_file = self.settings.get("general.sound_file").and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
-            crate::win32_controls::play_correction_sound(&sound_file);
+            let sound_file = self.settings.get(GENERAL_SOUND_FILE.path()).and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
+            // A file that does not play gives the system's sound; the settings window's «Проверить звук» says why.
+            let _played = crate::win32_controls::play_correction_sound(&sound_file);
         }
     }
 

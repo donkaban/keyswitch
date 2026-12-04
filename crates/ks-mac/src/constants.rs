@@ -270,6 +270,12 @@ pub const BOX_TYPE_CUSTOM: u64 = 4;
 pub const BOX_TITLE_NONE: u64 = 0;
 /// `NSWindowBelow`: a marker lies under its control, so that the control keeps its clicks.
 pub const WINDOW_ORDER_BELOW: isize = -1;
+/// `NSModalResponseOK`: what `runModal` of an open panel returns when the user pressed «Открыть» (`NSWindow.h`,
+/// `NSModalResponseOK = 1`).
+pub const MODAL_RESPONSE_OK: isize = 1;
+/// The two buttons to the right of the sound file's field, «Выбрать…» and «Проверить», in points.
+pub const SOUND_BUTTON_WIDTH_POINTS: f64 = 110.0;
+pub const SOUND_BUTTON_GAP_POINTS: f64 = 10.0;
 
 // ------------------------------------------------------------------------------------------- updates (`macos_update`)
 

@@ -1,10 +1,16 @@
 //! The few Objective-C runtime calls the macOS layers share. `AppKit` has no C interface, so reaching it means sending
 //! messages, and those are written once here.
 #![cfg_attr(target_os = "macos", expect(unsafe_code, reason = "calls into the macOS system libraries"))]
+use ks_cast::To as _;
+use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char};
 
+use ks_ui::constants::CORRECTION_SOUND_LONGEST_SECONDS;
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{class, msg_send};
+
+use crate::constants::MODAL_RESPONSE_OK;
+use crate::macos_native::run_on_main_after;
 
 pub type Id = *mut AnyObject;
 
@@ -58,22 +64,36 @@ pub fn beep() {
     unsafe { NSBeep() };
 }
 
-/// Plays a custom sound file through `NSSound` (kept alive until the next playback), falling back to `NSBeep`.
-pub fn play_correction_sound(path: &str) {
-    let trimmed = path.trim();
-    if !trimmed.is_empty() && play_sound_file(trimmed) {
-        return;
-    }
-    beep();
+thread_local! {
+    /// The `NSSound` of the correction playing now, owned (`alloc`/`init`); null when none plays.
+    static ACTIVE_SOUND: Cell<Id> = const { Cell::new(std::ptr::null_mut()) };
+    /// Counts the sounds started, so that the time limit of one sound does not stop the next.
+    static SOUND_NUMBER: Cell<u64> = const { Cell::new(0) };
 }
 
-fn play_sound_file(path: &str) -> bool {
-    use std::cell::Cell;
-    thread_local! {
-        static ACTIVE_SOUND: Cell<Id> = const { Cell::new(std::ptr::null_mut()) };
+/// The correction sound: the file at `path` through `NSSound`, or the system's alert sound when no file is set or the
+/// file does not play. A new sound stops the one before, and a long file stops after `CORRECTION_SOUND_LONGEST_SECONDS`.
+/// Says whether the chosen file played (true when none is set). Main thread only.
+#[must_use]
+pub fn play_correction_sound(path: &str) -> bool {
+    stop_sound();
+    let path = path.trim();
+    if path.is_empty() {
+        beep();
+        return true;
     }
-    objc2::rc::autoreleasepool(|_| {
-        // SAFETY: called on the main thread; the previous `NSSound` (if any) is stopped and released before replacing it.
+    let played = play_sound_file(path);
+    if !played {
+        beep();
+    }
+    played
+}
+
+/// `play` returns at once and the sound goes on by itself (`NSSound.h`: "sound is played asynchronously").
+fn play_sound_file(path: &str) -> bool {
+    let started = objc2::rc::autoreleasepool(|_| {
+        // SAFETY: on the main thread; the sound is owned (`alloc`/`init`) and is either released here or kept in
+        // `ACTIVE_SOUND` until `stop_sound` releases it.
         unsafe {
             let allocated: Id = msg_send![class!(NSSound), alloc];
             let sound: Id = msg_send![allocated, initWithContentsOfFile: string(path), byReference: true];
@@ -81,18 +101,70 @@ fn play_sound_file(path: &str) -> bool {
                 return false;
             }
             let started: bool = msg_send![sound, play];
-            if !started {
+            if started {
+                ACTIVE_SOUND.with(|slot| slot.set(sound));
+            } else {
                 let _: () = msg_send![sound, release];
-                return false;
             }
-            ACTIVE_SOUND.with(|slot| {
-                let previous = slot.replace(sound);
-                if !previous.is_null() {
-                    let _: () = msg_send![previous, stop];
-                    let _: () = msg_send![previous, release];
+            started
+        }
+    });
+    if started {
+        let number = SOUND_NUMBER.with(|count| {
+            let next = count.get().wrapping_add(1);
+            count.set(next);
+            next
+        });
+        run_on_main_after(
+            CORRECTION_SOUND_LONGEST_SECONDS.to::<f64>(),
+            Box::new(move || {
+                if SOUND_NUMBER.with(Cell::get) == number {
+                    stop_sound();
                 }
-            });
-            true
+            }),
+        );
+    }
+    started
+}
+
+/// Stops the correction sound playing now, if any, and lets go of it.
+fn stop_sound() {
+    let sound = ACTIVE_SOUND.with(|slot| slot.replace(std::ptr::null_mut()));
+    if sound.is_null() {
+        return;
+    }
+    // SAFETY: on the main thread; the sound was owned through `ACTIVE_SOUND`, which no longer holds it. `stop` returns
+    // a BOOL (`NSSound.h`).
+    unsafe {
+        let _: bool = msg_send![sound, stop];
+        let _: () = msg_send![sound, release];
+    }
+}
+
+/// The system's open panel for the correction sound: it offers the files `NSSound` reads (`soundUnfilteredTypes`). The
+/// chosen file's path; None when the user cancelled. Main thread only; the panel runs modally.
+#[must_use]
+pub fn choose_sound_file(message: &str) -> Option<String> {
+    objc2::rc::autoreleasepool(|_| {
+        // SAFETY: messages on the main thread to a panel AppKit hands over autoreleased, with autoreleased arguments.
+        unsafe {
+            let panel: Id = msg_send![class!(NSOpenPanel), openPanel];
+            let _: () = msg_send![panel, setCanChooseFiles: true];
+            let _: () = msg_send![panel, setCanChooseDirectories: false];
+            let _: () = msg_send![panel, setAllowsMultipleSelection: false];
+            let types: Id = msg_send![class!(NSSound), soundUnfilteredTypes];
+            let _: () = msg_send![panel, setAllowedFileTypes: types];
+            let _: () = msg_send![panel, setMessage: string(message)];
+            let response: isize = msg_send![panel, runModal];
+            if response != MODAL_RESPONSE_OK {
+                return None;
+            }
+            let url: Id = msg_send![panel, URL];
+            if url.is_null() {
+                return None;
+            }
+            let chosen: Id = msg_send![url, path];
+            Some(text_of(chosen)).filter(|chosen| !chosen.is_empty())
         }
     })
 }

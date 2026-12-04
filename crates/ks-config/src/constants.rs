@@ -177,8 +177,10 @@ pub const NEW_INSTALLATION_BOTH_SHIFTS_TOGGLE: bool = true;
 pub const DEFAULT_REMOTE_KEY_INTERVAL_MS: i64 = 15;
 /// Settings the Python program never had. Each default leaves the engine as the Python's was in what the traces of the
 /// Python's engine type (`detection.remember_retyped` acts only on a word converted, erased and typed again as first
-/// typed, which none of them does; `applications.remote_key_interval_ms` is read by the Windows backend alone), so those
-/// traces hold none of these keys and name the defaults without them (`settings_diagnostics::defaults_sha256`).
+/// typed, which none of them does; `applications.remote_key_interval_ms` is read by the Windows backend alone, and
+/// `general.sound_file` by the desktop programs that play the correction sound and by their settings windows, never by
+/// the engine), so those traces hold none of these keys and name the defaults without them
+/// (`settings_diagnostics::defaults_sha256`).
 pub const SETTINGS_SINCE_PYTHON: [&str; 8] = [
     DETECTION_LAYOUT_SWITCH_KEY.path(),
     DETECTION_CONVERT_LAST_KEY.path(),

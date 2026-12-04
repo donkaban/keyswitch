@@ -39,6 +39,8 @@ pub const TEXT_EDITOR_PADDING_PIXELS: i32 = 10;
 pub const APPLICATION_PICKER_DIALOG_SIDE_PIXELS: i32 = 620;
 pub const DIALOG_CONTENT_MARGIN_PIXELS: i32 = 12;
 pub const UPDATE_BUTTONS_SPACING_PIXELS: i32 = 8;
+/// Between the buttons at the end of the row of the sound file.
+pub const SOUND_BUTTONS_SPACING_PIXELS: i32 = 6;
 pub const GTK_HISTORY_PAGE_ENTRIES: i64 = 200;
 pub const DASHBOARD_RECENT_HISTORY_COUNT: usize = 4;
 pub const SPIN_VALUE_EPSILON: f64 = 1e-9;

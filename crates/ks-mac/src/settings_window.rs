@@ -5,6 +5,7 @@ use ks_cast::To as _;
 use std::cell::RefCell;
 use std::sync::Arc;
 
+use ks_config::constants::GENERAL_SOUND_FILE;
 use ks_config::history::data_dir;
 use ks_config::learning::{RuleAction, RuleMatch};
 use ks_engine::LearningPrompt;
@@ -18,7 +19,7 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
 use serde_json::{Value, json};
 
-use crate::constants::{BOX_TITLE_NONE, BOX_TYPE_CUSTOM, HINT_CARD_CORNER_POINTS, HINT_MARKER_BORDER_POINTS, HINT_MARKER_CORNER_POINTS, HINT_MARKER_INSET_POINTS, WINDOW_ORDER_BELOW};
+use crate::constants::{BOX_TITLE_NONE, BOX_TYPE_CUSTOM, HINT_CARD_CORNER_POINTS, HINT_MARKER_BORDER_POINTS, HINT_MARKER_CORNER_POINTS, HINT_MARKER_INSET_POINTS, SOUND_BUTTON_GAP_POINTS, SOUND_BUTTON_WIDTH_POINTS, WINDOW_ORDER_BELOW};
 use crate::desktop_app::{self, Services, awaiting_permission, quit};
 use crate::hint_panel::{card_view, hint_target};
 use crate::hint_place::{page_slot, settings_page};
@@ -27,7 +28,7 @@ use crate::macos_backend::key_name_exists;
 use crate::macos_native::run_on_main;
 use crate::macos_system::MacApplicationCatalog;
 use crate::macos_update::mac_update_settings;
-use crate::macos_objc::{Id, open_path, string, text_of};
+use crate::macos_objc::{Id, choose_sound_file, open_path, play_correction_sound, string, text_of};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -109,6 +110,8 @@ const ACTION_OPEN_LOGS: isize = 6;
 const ACTION_RESET_SETTINGS: isize = 7;
 const ACTION_QUIT: isize = 8;
 const ACTION_ADD_APPLICATION: isize = 10;
+const ACTION_PICK_SOUND: isize = 13;
+const ACTION_TEST_SOUND: isize = 14;
 
 struct Ui {
     services: Arc<Services>,
@@ -382,6 +385,13 @@ impl Ui {
                     let _: () = msg_send![control, setAction: sel!(controlChanged:)];
                     let cell: Id = msg_send![control, cell];
                     let _: () = msg_send![cell, setSendsActionOnEndEditing: true];
+                    if spec.path == GENERAL_SOUND_FILE.path() {
+                        // The path can be typed, but the open panel finds the file, and «Проверить» plays it now.
+                        let pick = MARGIN + width + SOUND_BUTTON_GAP_POINTS;
+                        button(page, self.target, "Выбрать…", ACTION_PICK_SOUND, pick, y - 2.0, SOUND_BUTTON_WIDTH_POINTS);
+                        let test = pick + SOUND_BUTTON_WIDTH_POINTS + SOUND_BUTTON_GAP_POINTS;
+                        button(page, self.target, "Проверить", ACTION_TEST_SOUND, test, y - 2.0, SOUND_BUTTON_WIDTH_POINTS);
+                    }
                     y += 26.0;
                 }
             }
@@ -450,6 +460,8 @@ impl Ui {
                         } else if text.trim().is_empty() && is_hotkey_setting(&spec.path) {
                             None
                         } else {
+                            // Stored without the spaces around it, as the Windows window stores every text: an
+                            // emptied sound file goes back to the system's sound, an emptied hotkey is not stored.
                             Some(json!(text.trim()))
                         }
                     }
@@ -727,6 +739,35 @@ fn action(tag: isize) {
             });
         }
         ACTION_QUIT => quit(),
+        ACTION_PICK_SOUND => {
+            // The panel runs modally: the window is not borrowed meanwhile.
+            let Some(chosen) = choose_sound_file("Выберите звуковой файл для сигнала исправления") else { return };
+            let Some(settings) = with_ui(|ui| ui.services.settings.clone()) else { return };
+            if let Err(error) = settings.set(GENERAL_SOUND_FILE.path(), json!(chosen), true) {
+                show_error(&format!("Настройка не сохранена: {error}"));
+            }
+        }
+        ACTION_TEST_SOUND => {
+            // A path typed and not yet confirmed counts: the button does not take the focus from the field.
+            let Some(settings) = with_ui(|ui| {
+                if let Some(index) = ui.specs.iter().position(|spec| spec.path == GENERAL_SOUND_FILE.path()) {
+                    ui.save_control(index);
+                }
+                ui.services.settings.clone()
+            }) else {
+                return;
+            };
+            let file = settings.get(GENERAL_SOUND_FILE.path()).and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
+            if !play_correction_sound(&file) {
+                let file = file.trim();
+                let name = std::path::Path::new(file).file_name().map_or_else(|| file.to_owned(), |name| name.to_string_lossy().into_owned());
+                alert_later(if std::path::Path::new(file).is_file() {
+                    format!("Файл «{name}» не удалось сыграть, звучит системный звук.")
+                } else {
+                    format!("Файл «{name}» не найден, звучит системный звук.")
+                });
+            }
+        }
         _ => {}
     }
 }

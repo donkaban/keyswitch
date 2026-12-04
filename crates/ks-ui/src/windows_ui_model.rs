@@ -8,7 +8,8 @@ use std::sync::{Mutex, PoisonError};
 
 use ks_config::app_quirks::MENTION_HEADS;
 use ks_config::constants::{
-    DETECTION_BOTH_SHIFTS_TOGGLE, DETECTION_CONVERT_LAST_KEY, DETECTION_DOUBLE_TAP_CONVERTS, DETECTION_REMEMBER_RETYPED, HINTS_SETTING, HOTKEYS_CONVERT_LAST,
+    DETECTION_BOTH_SHIFTS_TOGGLE, DETECTION_CONVERT_LAST_KEY, DETECTION_DOUBLE_TAP_CONVERTS, DETECTION_REMEMBER_RETYPED, GENERAL_SOUND_FILE, HINTS_SETTING,
+    HOTKEYS_CONVERT_LAST,
 };
 use ks_config::history::HistoryEntry;
 use ks_config::learning::LearnedRule;
@@ -33,8 +34,9 @@ use serde_json::{Map, Value, json};
 
 use crate::tray_model::AUTO_SWITCH_LABEL;
 use crate::constants::{
-    CONFIDENCE_SETTING_STEP, CONVERT_HOTKEY_NAME, HISTORY_LIMIT_SETTING_MAX, HISTORY_LIMIT_SETTING_MIN, HISTORY_LIMIT_SETTING_STEP,
-    NUMBER_DISPLAY_DECIMAL_PLACES, PAUSE_DELAY_SETTING_STEP_SECONDS, UPDATE_CHECK_INTERVAL_MS,
+    CONFIDENCE_SETTING_STEP, CONVERT_HOTKEY_NAME, CORRECTION_SOUND_LONGEST_SECONDS, HISTORY_LIMIT_SETTING_MAX, HISTORY_LIMIT_SETTING_MIN,
+    HISTORY_LIMIT_SETTING_STEP, NUMBER_DISPLAY_DECIMAL_PLACES, PAUSE_DELAY_SETTING_STEP_SECONDS, UPDATE_CHECK_INTERVAL_MS,
+    WINDOWS_SOUND_PATH_MAX_CHARACTERS,
 };
 
 /// The titles of the pages the hints name (`hints`); the GTK window's pages have the same titles, and the macOS window
@@ -469,12 +471,7 @@ pub fn system_settings() -> Vec<SettingSpec> {
         ),
         spec("general.notifications", "Уведомления об исправлениях", "Показывать исходное и исправленное слово.", Bool),
         spec("general.sound", "Звук исправления", "Воспроизводить звуковой сигнал после замены.", Bool),
-        spec(
-            "general.sound_file",
-            "Звуковой файл",
-            "Путь к звуковому файлу для сигнала исправления. Пустое поле — системный звук.",
-            Text,
-        ),
+        spec(GENERAL_SOUND_FILE.path(), "Звуковой файл", &sound_file_description(false), Text),
         spec(HINTS_SETTING, HINTS_SETTING_TITLE, &format!("{HINTS_SETTING_DESCRIPTION}."), Bool),
         spec("general.keep_history", "Сохранять историю", "Записывать локально только пары исправленных слов.", Bool),
         number(
@@ -484,6 +481,46 @@ pub fn system_settings() -> Vec<SettingSpec> {
             HISTORY_LIMIT_SETTING_STEP,
         ),
     ]
+}
+
+/// What the description of `general.sound_file` says: Windows plays WAV files alone (`PlaySound`), macOS whatever its
+/// `NSSound` reads.
+fn sound_file_description(windows: bool) -> String {
+    let what = if windows { "Файл WAV для сигнала исправления (другие форматы Windows не играет)" } else { "Звуковой файл для сигнала исправления" };
+    format!(
+        "{what}; пустое поле — системный звук. Длинный файл обрывается через {}.",
+        quantity(CORRECTION_SOUND_LONGEST_SECONDS.to::<f64>(), SECONDS)
+    )
+}
+
+/// The page of the system settings as the Windows window shows it: the sound file is a WAV there.
+#[must_use]
+pub fn windows_system_settings() -> Vec<SettingSpec> {
+    let mut specs = system_settings();
+    for spec in specs.iter_mut().filter(|spec| spec.path == GENERAL_SOUND_FILE.path()) {
+        spec.description = sound_file_description(true);
+    }
+    specs
+}
+
+/// Why Windows will not play the sound file at `path` (`PlaySound`), in words for the user; None when nothing stands in
+/// the way. `PlaySound` takes a name of at most `WINDOWS_SOUND_PATH_MAX_CHARACTERS` characters and looks for a name
+/// that is not a full path in the current folder, the Windows folders and `PATH`
+/// (https://learn.microsoft.com/en-us/previous-versions/dd743680(v=vs.85)), so such a name would play some other file or
+/// none; `is_file` says whether a file is there.
+#[must_use]
+pub fn windows_sound_file_problem(path: &str, is_file: &dyn Fn(&str) -> bool) -> Option<String> {
+    let mut start = path.chars();
+    let drive = start.next().is_some_and(|letter| letter.is_ascii_alphabetic()) && start.next() == Some(':') && start.next().is_some_and(|slash| slash == '\\' || slash == '/');
+    if !drive && !path.starts_with("\\\\") {
+        return Some(format!("Укажите полный путь к файлу, с диском, например C:\\Звуки\\сигнал.wav. Сейчас указано: {path}"));
+    }
+    if path.encode_utf16().count() > WINDOWS_SOUND_PATH_MAX_CHARACTERS {
+        return Some(format!(
+            "Путь к файлу длиннее {WINDOWS_SOUND_PATH_MAX_CHARACTERS} знаков, такой Windows не сыграет. Положите файл в папку с путём короче."
+        ));
+    }
+    (!is_file(path)).then(|| format!("Файл не найден: {path}"))
 }
 
 #[must_use]
@@ -992,6 +1029,39 @@ mod tests {
 
     fn status_of_nothing() -> LogStatus {
         LogStatus { path: "x.log".to_owned(), installed: false, level: "WARNING", size: -1, technical: false }
+    }
+
+    #[test]
+    fn the_sound_file_says_what_plays_and_for_how_long() {
+        let everywhere = find(&system_settings(), "general.sound_file").description.clone();
+        let windows = find(&windows_system_settings(), "general.sound_file").description.clone();
+        assert_eq!(everywhere, "Звуковой файл для сигнала исправления; пустое поле — системный звук. Длинный файл обрывается через 5 секунд.");
+        assert_eq!(windows, "Файл WAV для сигнала исправления (другие форматы Windows не играет); пустое поле — системный звук. Длинный файл обрывается через 5 секунд.");
+        // The rest of the page is the same on both.
+        let others = |specs: Vec<SettingSpec>| specs.into_iter().filter(|spec| spec.path != "general.sound_file").map(|spec| spec.description).collect::<Vec<_>>();
+        assert_eq!(others(system_settings()), others(windows_system_settings()));
+    }
+
+    #[test]
+    fn a_windows_sound_file_is_a_full_path_short_enough_to_a_file() {
+        let there = |path: &str| path.ends_with("there.wav");
+        for path in ["C:\\Звуки\\there.wav", "d:/sounds/there.wav", "\\\\server\\share\\there.wav"] {
+            assert_eq!(windows_sound_file_problem(path, &there), None, "{path}");
+        }
+        assert_eq!(windows_sound_file_problem("C:\\Звуки\\gone.wav", &there).unwrap(), "Файл не найден: C:\\Звуки\\gone.wav");
+        // A name that is no full path: PlaySound would look for it in the current folder, the Windows folders and PATH.
+        for path in ["there.wav", "", "C:there.wav", "1:\\there.wav", "C", "C:", "\\there.wav"] {
+            assert!(windows_sound_file_problem(path, &there).unwrap().starts_with("Укажите полный путь"), "{path}");
+        }
+        // 255 characters with the NUL PlaySound adds are 256: the longest it takes.
+        let longest = format!("C:\\{}there.wav", "я".repeat(WINDOWS_SOUND_PATH_MAX_CHARACTERS - "C:\\there.wav".len()));
+        assert_eq!(longest.encode_utf16().count(), WINDOWS_SOUND_PATH_MAX_CHARACTERS);
+        assert_eq!(windows_sound_file_problem(&longest, &there), None);
+        let longer = longest.replacen("C:\\", "C:\\я", 1);
+        assert_eq!(
+            windows_sound_file_problem(&longer, &there).unwrap(),
+            "Путь к файлу длиннее 255 знаков, такой Windows не сыграет. Положите файл в папку с путём короче."
+        );
     }
 
     #[test]
