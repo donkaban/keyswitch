@@ -38,7 +38,7 @@ use windows_sys::Win32::UI::Controls::{
     UDM_SETPOS32, UDM_SETRANGE32, UDN_DELTAPOS, UDS_ARROWKEYS, UDS_NOTHOUSANDS,
 };
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_OWNERDRAW, BS_PUSHBUTTON, BeginDeferWindowPos, CBN_SELCHANGE, CBS_DROPDOWNLIST, CW_USEDEFAULT, SCROLLINFO, SIF_ALL, SIF_PAGE, SIF_POS, SIF_RANGE,
     DefWindowProcW, DeferWindowPos, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY,
@@ -646,8 +646,11 @@ impl Ui {
             }
             WM_LBUTTONDOWN if self.has_backdrop() => {
                 // A layered window takes the mouse only where it is not the colour key: a click beside the letters of a
-                // page's name passes through the sidebar to the frame, which opens the page the button would.
-                let index = self.controls.borrow().navigation.iter().position(|&button| w32::client_point_over(self.window, lparam, button))?;
+                // page's name passes through the sidebar to the frame, which opens the page the button would and gives
+                // the button the keyboard focus a click on it gives, so the focus frame does not stay on another page's name.
+                let (index, button) = self.controls.borrow().navigation.iter().copied().enumerate().find(|&(_, button)| w32::client_point_over(self.window, lparam, button))?;
+                // SAFETY: the button is ours and lives on this thread.
+                unsafe { SetFocus(button) };
                 self.show_page(index);
                 Some(0)
             }
