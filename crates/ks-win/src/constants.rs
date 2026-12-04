@@ -17,6 +17,10 @@ pub const LAYOUT_SWITCH_FAST_POLL_SECONDS: f64 = 0.001;
 /// How long after the request the layout is polled at the finer step; a window that has not taken it by then is busy,
 /// and is asked at the usual step.
 pub const LAYOUT_SWITCH_FAST_POLL_WINDOW_SECONDS: f64 = 0.03;
+/// How long a layout asked of the focused control may take before the window in front is asked as well, once. A control
+/// takes a request at once or not at all (the field of the Windows 11 file dialog took it at once, the dialog dropped
+/// it); a window that has not shown the layout this long after its control was asked is asked itself.
+pub const LAYOUT_SWITCH_WINDOW_FALLBACK_SECONDS: f64 = 0.08;
 /// Windows 11 confirms the layout before its text service has it and loses keys sent at once: `клавиатура ` typed
 /// right after the switch came out as `кла`, and whole after a Backspace burst and 30 ms, or after 100 ms (03.11.2026).
 /// The Backspaces wait with the letters and go in their call (`Inner::inject_correction_inner`): sent before the pause,

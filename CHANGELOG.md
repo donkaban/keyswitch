@@ -4,6 +4,9 @@ All notable changes to KeySwitch are documented in this file.
 
 ## Unreleased
 
+- Windows: in the name field of a file dialog, such as Save As of Notepad in Windows 11, a word typed in the wrong layout is converted, and a tap of Shift switches the layout. KeySwitch asked the dialog's window for the layout, and that dialog drops such a request: the correction failed with «Приложение Notepad не подтвердило смену раскладки» and the tap did nothing. The layout is now asked of the field with the focus, where Windows asks for it when the layout is switched with its own keys; a window whose field has not taken the layout within 80 ms is asked itself, once.
+- For developers: `WindowsAPI::request_layout` posts `WM_INPUTLANGCHANGEREQUEST` to the focused control of the window in front (`GUITHREADINFO::hwndFocus`), and to the window in front where no control has the focus or the post fails. `WindowsAPI::request_window_layout` asks the window that was in front when the control was asked, once, `LAYOUT_SWITCH_WINDOW_FALLBACK_SECONDS` after the request: only while it is still in front and its focused control is another window of its thread.
+
 ## 0.77.0 — 2026-12-02
 
 - The layout a window comes with is no longer taken for one picked by hand when KeySwitch sees it later than the move to that window. Windows and macOS keep a layout per window. When a click, a key of another program or a correction's own check told of the move and the poll or the next key then showed the window's layout, that layout was booked as the user's choice: the next word was left as typed, with the hint that the layout had been switched by hand. The first window after the start, with the program's own window in front before it (as after an update), was the same.
