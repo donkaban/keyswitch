@@ -919,7 +919,7 @@ impl Inner {
     }
 
     fn inject_text_expansion_inner(&self, expansion: &TextExpansion<'_>) -> Result<(), BackendError> {
-        let TextExpansion { erase, text, boundary, late, paste } = *expansion;
+        let TextExpansion { erase, text, boundary, late, paste, .. } = *expansion;
         if text.contains('\n') {
             return Err(refused(format!("{CLIPBOARD_UNREACHABLE}: текст из нескольких строк не вставляется")));
         }

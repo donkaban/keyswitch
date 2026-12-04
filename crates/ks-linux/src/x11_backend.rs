@@ -932,7 +932,7 @@ impl Shared {
     /// Whatever stops it before the abbreviation is erased is a refusal (`BackendError::Refused`), which leaves the screen as
     /// it was.
     fn inject_text_expansion(&self, expansion: TextExpansion<'_>) -> Result<i32, X11Error> {
-        let TextExpansion { erase, text, boundary, late, paste } = expansion;
+        let TextExpansion { erase, text, boundary, late, paste, .. } = expansion;
         let Some(api) = self.api() else { return Err(refused("X11 backend не запущен")) };
         let Some(keyboard_state) = api.xkb_state() else {
             return Err(refused("Не удалось прочитать состояние клавиатуры перед подстановкой"));

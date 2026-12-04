@@ -1099,7 +1099,7 @@ fn a_paste_says_what_kept_the_pasteboard_from_coming_back() {
 }
 
 fn expansion<'a>(erase: usize, text: &'a str, boundary: Option<&'a KeyEvent>, late: &'a [KeyEvent]) -> TextExpansion<'a> {
-    TextExpansion { erase, text, boundary, late, paste: false }
+    TextExpansion { erase, typed: "", text, boundary, late, paste: false }
 }
 
 fn backspaces(count: usize) -> Vec<NativeInput> {

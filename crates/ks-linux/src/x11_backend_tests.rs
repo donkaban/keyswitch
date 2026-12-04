@@ -1279,7 +1279,7 @@ fn space() -> KeyEvent {
 }
 
 fn expansion<'a>(erase: usize, text: &'a str, boundary: Option<&'a KeyEvent>, late: &'a [KeyEvent], paste: bool) -> TextExpansion<'a> {
-    TextExpansion { erase, text, boundary, late, paste }
+    TextExpansion { erase, typed: "", text, boundary, late, paste }
 }
 
 fn backspaces(count: usize) -> Vec<Call> {

@@ -73,7 +73,7 @@ fn what_a_backend_answers_by_default() {
     assert_eq!(backend.replace_selection(&selected, "x", None).unwrap_err(), refused);
     // A backend that does not say how leaves the clipboard unread and the abbreviation as typed, and says so.
     assert_eq!(backend.read_clipboard_text(10), Err(BackendError::Refused("Буфер обмена здесь не читается".to_owned())));
-    let expansion = TextExpansion { erase: 2, text: "hi", boundary: None, late: &[], paste: false };
+    let expansion = TextExpansion { erase: 2, typed: "ab", text: "hi", boundary: None, late: &[], paste: false };
     let refusal = backend.inject_text_expansion(expansion).unwrap_err();
     assert_eq!(refusal.to_string(), "Подстановка текста здесь не поддерживается");
     assert!(matches!(refusal, BackendError::Refused(_)));

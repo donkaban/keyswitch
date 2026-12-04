@@ -869,6 +869,7 @@ impl EngineCore {
             let boundary = plan.boundary.as_ref().map(|boundary| (**boundary).clone());
             return self.backend.inject_text_expansion(TextExpansion {
                 erase: plan.strokes.len(),
+                typed: &plan.original,
                 text: &plan.replacement,
                 boundary: boundary.as_ref(),
                 late: &late,

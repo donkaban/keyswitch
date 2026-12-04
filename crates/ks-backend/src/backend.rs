@@ -171,6 +171,8 @@ pub struct Injection<'a> {
 pub struct TextExpansion<'a> {
     /// The characters before the caret that the text replaces: the abbreviation, one per key.
     pub erase: usize,
+    /// Those characters as the field shows them, for a backend that checks the field before it replaces anything.
+    pub typed: &'a str,
     /// One or more lines, a line feed between two, and no other control character (`ks_config::snippets::without_controls`).
     pub text: &'a str,
     /// The key that ended the abbreviation, when the window has it: erased with it and typed again after the text. An
