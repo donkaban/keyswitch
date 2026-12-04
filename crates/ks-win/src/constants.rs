@@ -293,11 +293,12 @@ pub const CONSOLE_WINDOW_CLASSES: [&str; 2] = ["ConsoleWindowClass", "CASCADIA_H
 /// windows/window.c, the names in windows/CMakeLists.txt, PuTTY 0.85), and paste with Shift-Ins (section 3.1.1 of the
 /// PuTTY manual).
 pub const PUTTY_WINDOW_CLASSES: [&str; 6] = ["PuTTY", "PuTTY.ansi", "PuTTYtel", "PuTTYtel.ansi", "pterm", "pterm.ansi"];
-/// mintty (the terminal of Git for Windows, Cygwin and MSYS2) names its window class `mintty`, and `mintty_<N>` with
-/// tabs kept in sync above level 1 (src/winmain.c and docs/mintty.1 of mintty, where Shift+Ins pastes); a class the user
-/// gives it (`--class`) is not known.
+/// mintty (the terminal of Git for Windows, Cygwin and MSYS2) names its window class `mintty`, `mintty_<N>` with tabs
+/// kept in sync above level 1 and `mintty-<process id>` for a window that starts tabs of its own (src/winmain.c and
+/// docs/mintty.1 of mintty, where Shift+Ins pastes); a class the user gives it (`--class`) is not known.
 pub const MINTTY_WINDOW_CLASS: &str = "mintty";
 pub const MINTTY_SYNC_CLASS_PREFIX: &str = "mintty_";
+pub const MINTTY_TABS_CLASS_PREFIX: &str = "mintty-";
 /// The field of Notepad of Windows 11. Its text service takes keys sent in one burst asynchronously and loses some when
 /// they replace a selection: `привет мир` typed over one came out as `привет `, and pasted it was whole. A selection
 /// hotkey pastes its result there (`WindowsBackend::pasted_selection`), and the text of an abbreviation goes there by the

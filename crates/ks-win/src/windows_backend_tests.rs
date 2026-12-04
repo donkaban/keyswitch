@@ -4963,7 +4963,7 @@ fn shift_insert_keys() -> Vec<NativeInput> {
 
 #[test]
 fn a_terminal_of_its_own_window_gets_no_lines_and_a_paste_by_shift_insert() {
-    for class in ["PuTTY", "PuTTYtel.ansi", "pterm", "mintty", "mintty_2"] {
+    for class in ["PuTTY", "PuTTYtel.ansi", "pterm", "mintty", "mintty_2", "mintty-4242"] {
         let api = typing_api("ab");
         api.state().window_classes.insert(WINDOWS_FAKE_HWND, class.to_owned());
         let subject = backend(&api);
