@@ -90,6 +90,30 @@ of the release in [RELEASE_NOTES.md](RELEASE_NOTES.md).
   what `Pause` does (see the same section);
 - undo of the last correction for 10 seconds with `Ctrl+Alt+Z`, also once the
   next words are typed after it: the text after the corrected word stays;
+- abbreviations (a text expander): a short word such as `;sig`, followed by a
+  space, a sign, `Enter` or `Tab`, is replaced with its text, which may have
+  several lines. The list is in the settings, section «Сокращения (расширитель
+  текста)» on the «Обслуживание» page on Windows and macOS and on
+  «Автокоррекция» on Linux. An abbreviation is found as written, capitals
+  included, and also typed in the other layout (`;sig` as `жышп`); one that
+  starts with a letter or a digit is never found at the end of a longer word
+  (`addr` in `paddr`). The text may hold `{date}` (today as DD.MM.YYYY),
+  `{date:YYYY-MM-DD}` (a date of one's own form from `YYYY`, `YY`, `MM`, `DD`,
+  `HH`, `mm`, `ss`), `{time}`, `{datetime}` and `{clipboard}` (the text on the
+  clipboard), also under the Russian names `{дата}`, `{время}`, `{датавремя}`,
+  `{буфер}`; `{{` and `}}` are the braces themselves. A line the keyboard types
+  is typed; a text of several lines, one with the clipboard's text and one with
+  signs no key types is pasted, and the clipboard then gets back what it held,
+  unless something was copied meanwhile. In a password field, an excluded
+  program and KeySwitch's own window (its test field excepted) an abbreviation
+  stays as typed. A terminal gets no text of several lines, which would run as
+  commands: there, and where the clipboard cannot be read, the abbreviation
+  stays as typed too, and the status line says «Сокращение не раскрыто» and
+  why. The undo hotkey
+  (`Ctrl+Alt+Z`) leaves an expansion alone. On X11 `Enter` and `Tab` reach the
+  window before KeySwitch sees them, so an abbreviation there is replaced at a
+  space or a sign only; in a Wayland session the clipboard is out of
+  KeySwitch's reach, and texts that have to be pasted are not put in;
 - global pause with `Ctrl+Alt+P`;
 - application exclusions selected from the active window, the installed
   application catalog, a Windows `.exe` picker or entered manually, plus word

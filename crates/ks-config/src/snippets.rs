@@ -634,8 +634,8 @@ mod tests {
         // An abbreviation that starts with a sign is found after anything, the longest first.
         let signed = store.find(&[chars("hello;sig")]).unwrap();
         assert_eq!((signed.snippet.trigger.as_str(), signed.needs_start), (";sig", false));
-        // The reading that ends with it: the second here (`;sig` typed in the Russian layout reads `жыш` on screen).
-        let other = store.find(&[chars("жыш"), chars(";sig")]).unwrap();
+        // The reading that ends with it: the second here (`;sig` typed in the Russian layout reads `жышп` on screen).
+        let other = store.find(&[chars("жышп"), chars(";sig")]).unwrap();
         assert_eq!((other.reading, other.length), (1, 4));
         assert!(store.continues(&[chars("т.")]));
         assert!(store.continues(&[chars("x т.е.")]));
