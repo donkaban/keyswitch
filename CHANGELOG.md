@@ -4,6 +4,9 @@ All notable changes to KeySwitch are documented in this file.
 
 ## Unreleased
 
+- Wayland: a keyboard that also reports a mouse, such as Logitech MX Keys on a Unifying or Bolt receiver or a keyboard with a pointing stick, is corrected like any other keyboard. KeySwitch took such a keyboard for a mouse and let its keys pass: neither corrections nor switching the layout with Shift worked with it. Now its keys go through KeySwitch, and its pointer movements, wheel and buttons go on through a second virtual device, KeySwitch Virtual Pointer. Pointer settings a desktop keeps for each device apply to that device for such a keyboard.
+- For developers: `classify_input_device` gives `DeviceRole::Hybrid` to a node with the keys of a keyboard and the relative axes and left button of a mouse. The Wayland input helper grabs it as a keyboard and writes its `EV_REL` events and mouse buttons to a virtual pointer (`HelperOs::create_pointer_uinput`); a button two such devices hold goes up when both let it go. Where the virtual pointer cannot be made, the node is watched as a pointer, as before.
+
 ## 0.77.0 — 2026-12-02
 
 - The layout a window comes with is no longer taken for one picked by hand when KeySwitch sees it later than the move to that window. Windows and macOS keep a layout per window. When a click, a key of another program or a correction's own check told of the move and the poll or the next key then showed the window's layout, that layout was booked as the user's choice: the next word was left as typed, with the hint that the layout had been switched by hand. The first window after the start, with the program's own window in front before it (as after an update), was the same.
