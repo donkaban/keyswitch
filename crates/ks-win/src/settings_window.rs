@@ -30,7 +30,7 @@ use ks_engine::rule_editor::{RuleDraft, build_rule, draft_from_rule};
 use ks_ui::hints::{Click, HintView, Place, SettingsPage};
 use serde_json::{Map, Value, json};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, HDC, PAINTSTRUCT};
+use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, HBRUSH, HDC, PAINTSTRUCT};
 use windows_sys::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_LEFT, SS_NOPREFIX, SS_NOTIFY};
 use windows_sys::Win32::UI::Controls::{
     DRAWITEMSTRUCT, SetScrollInfo,
@@ -39,25 +39,27 @@ use windows_sys::Win32::UI::Controls::{
     UDM_SETPOS32, UDM_SETRANGE32, UDN_DELTAPOS, UDS_ARROWKEYS, UDS_NOTHOUSANDS,
 };
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_OWNERDRAW, BS_PUSHBUTTON, BeginDeferWindowPos, CBN_SELCHANGE, CBS_DROPDOWNLIST, CW_USEDEFAULT, SCROLLINFO, SIF_ALL, SIF_PAGE, SIF_POS, SIF_RANGE,
     DefWindowProcW, DeferWindowPos, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, ES_WANTRETURN,
     EndDeferWindowPos, GetWindowRect, IDC_ARROW, IsWindowVisible, KillTimer, LBS_NOTIFY, LoadCursorW, LoadIconW,
     MINMAXINFO, MoveWindow, RegisterClassW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBTRACK, SB_TOP, SB_VERT,
     SW_HIDE, SW_SCROLLCHILDREN, SW_SHOW,
-    SWP_NOACTIVATE, SWP_NOZORDER, ScrollWindowEx, SetTimer, SetWindowPos, ShowWindow, WM_COMMAND,
+    SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER, SWP_SHOWWINDOW, ScrollWindowEx, SetTimer, SetWindowPos, ShowWindow, WINDOWPOS, WM_COMMAND,
     WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_MOUSEWHEEL, WM_NOTIFY, WM_PAINT, WM_SHOWWINDOW, WM_SIZE, WM_TIMER, WM_VSCROLL, WNDCLASSW, WS_BORDER, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+    WM_TIMER, WM_VSCROLL, WM_WINDOWPOSCHANGED, WNDCLASSW, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT, WS_EX_LAYERED,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
-use crate::constants::{SETTINGS_WINDOW_CLASS, PAGE_CLASS, MAIN_WINDOW_WIDTH_PIXELS, MAIN_WINDOW_HEIGHT_PIXELS, BASE_DPI, MAIN_WINDOW_MIN_WIDTH_PIXELS, MAIN_WINDOW_MIN_HEIGHT_PIXELS, DESKTOP_SIDEBAR_WIDTH_PIXELS, SIDEBAR_PADDING_X_PIXELS, SIDEBAR_PADDING_Y_PIXELS, SIDEBAR_ITEM_PADDING_X_PIXELS, SIDEBAR_BRAND_PADDING_BOTTOM_PIXELS, SIDEBAR_SUBTITLE_PADDING_BOTTOM_PIXELS, NAVIGATION_BUTTON_HEIGHT_PIXELS, NAVIGATION_BUTTON_SPACING_PIXELS, SIDEBAR_SEPARATOR_PADDING_Y_PIXELS, SIDEBAR_STATUS_PADDING_TOP_PIXELS, PAGE_CAPTION_PADDING_TOP_PIXELS, PAGE_PADDING_X_PIXELS, PAGE_CONTENT_PADDING_Y_PIXELS, SECTION_BOTTOM_MARGIN_PIXELS, PAGE_SCROLL_STEP_PIXELS, WHEEL_STEPS_PER_NOTCH, WHEEL_DELTA, APPLICATION_CAPTURE_DELAY_MS, SECTION_PADDING_X_PIXELS, SECTION_PADDING_Y_PIXELS, AUTOCORRECTION_COLUMN_GAP_PIXELS, AUTOCORRECTION_PRIMARY_COLUMN_WEIGHT, AUTOCORRECTION_SECONDARY_COLUMN_WEIGHT, SETTING_ROW_PADDING_PIXELS, MODIFIED_MARKER_COLUMN_PIXELS, RESET_BUTTON_COLUMN_PIXELS, DESCRIPTION_INDENT_PIXELS, CHOICE_CONTROL_WIDTH_PIXELS, NUMBER_CONTROL_WIDTH_PIXELS, TEXT_CONTROL_WIDTH_PIXELS, SETTING_CONTROL_PADDING_LEFT_PIXELS, ROW_HEIGHT_PIXELS, UPDOWN_WIDTH_PIXELS, MODIFIED_MARKER_WIDTH_PIXELS, BUTTON_PADDING_X_PIXELS, BUTTON_HEIGHT_PIXELS, CARD_TITLE_GAP_PIXELS, STATUS_LINE_GAP_PIXELS, TEST_ENTRY_PADDING_TOP_PIXELS, TEST_ENTRY_PADDING_BOTTOM_PIXELS, LAYOUT_LANGUAGE_LABEL_PADDING_TOP_PIXELS, LAYOUT_LANGUAGE_LABEL_PADDING_BOTTOM_PIXELS, MANUAL_SWITCH_NOTE_PADDING_TOP_PIXELS, STANDARD_GAP_PIXELS, APPLICATION_LIST_HEIGHT_ROWS, GROUP_GAP_PIXELS, WORD_LIST_HEIGHT_ROWS, HISTORY_TIME_COLUMN_WIDTH_PIXELS, HISTORY_WORD_COLUMN_WIDTH_PIXELS, HISTORY_APPLICATION_COLUMN_WIDTH_PIXELS, HISTORY_CONFIDENCE_COLUMN_WIDTH_PIXELS, HISTORY_TREE_MIN_ROWS, LEARNING_WORD_COLUMN_WIDTH_PIXELS, LEARNING_CONDITION_COLUMN_WIDTH_PIXELS, LEARNING_ACTION_COLUMN_WIDTH_PIXELS, LEARNING_TREE_HEIGHT_ROWS, DIAGNOSTICS_TEXT_HEIGHT_ROWS};
+use crate::constants::{SETTINGS_WINDOW_CLASS, PAGE_CLASS, SIDEBAR_CLASS, MAIN_WINDOW_WIDTH_PIXELS, MAIN_WINDOW_HEIGHT_PIXELS, BASE_DPI, MAIN_WINDOW_MIN_WIDTH_PIXELS, MAIN_WINDOW_MIN_HEIGHT_PIXELS, DESKTOP_SIDEBAR_WIDTH_PIXELS, SIDEBAR_PADDING_X_PIXELS, SIDEBAR_PADDING_Y_PIXELS, SIDEBAR_ITEM_PADDING_X_PIXELS, SIDEBAR_BRAND_PADDING_BOTTOM_PIXELS, SIDEBAR_SUBTITLE_PADDING_BOTTOM_PIXELS, NAVIGATION_BUTTON_HEIGHT_PIXELS, NAVIGATION_BUTTON_SPACING_PIXELS, SIDEBAR_SEPARATOR_PADDING_Y_PIXELS, SIDEBAR_STATUS_PADDING_TOP_PIXELS, PAGE_CAPTION_PADDING_TOP_PIXELS, PAGE_PADDING_X_PIXELS, PAGE_CONTENT_PADDING_Y_PIXELS, SECTION_BOTTOM_MARGIN_PIXELS, PAGE_SCROLL_STEP_PIXELS, WHEEL_STEPS_PER_NOTCH, WHEEL_DELTA, APPLICATION_CAPTURE_DELAY_MS, SECTION_PADDING_X_PIXELS, SECTION_PADDING_Y_PIXELS, AUTOCORRECTION_COLUMN_GAP_PIXELS, AUTOCORRECTION_PRIMARY_COLUMN_WEIGHT, AUTOCORRECTION_SECONDARY_COLUMN_WEIGHT, SETTING_ROW_PADDING_PIXELS, MODIFIED_MARKER_COLUMN_PIXELS, RESET_BUTTON_COLUMN_PIXELS, DESCRIPTION_INDENT_PIXELS, CHOICE_CONTROL_WIDTH_PIXELS, NUMBER_CONTROL_WIDTH_PIXELS, TEXT_CONTROL_WIDTH_PIXELS, SETTING_CONTROL_PADDING_LEFT_PIXELS, ROW_HEIGHT_PIXELS, UPDOWN_WIDTH_PIXELS, MODIFIED_MARKER_WIDTH_PIXELS, BUTTON_PADDING_X_PIXELS, BUTTON_HEIGHT_PIXELS, CARD_TITLE_GAP_PIXELS, STATUS_LINE_GAP_PIXELS, TEST_ENTRY_PADDING_TOP_PIXELS, TEST_ENTRY_PADDING_BOTTOM_PIXELS, LAYOUT_LANGUAGE_LABEL_PADDING_TOP_PIXELS, LAYOUT_LANGUAGE_LABEL_PADDING_BOTTOM_PIXELS, MANUAL_SWITCH_NOTE_PADDING_TOP_PIXELS, STANDARD_GAP_PIXELS, APPLICATION_LIST_HEIGHT_ROWS, GROUP_GAP_PIXELS, WORD_LIST_HEIGHT_ROWS, HISTORY_TIME_COLUMN_WIDTH_PIXELS, HISTORY_WORD_COLUMN_WIDTH_PIXELS, HISTORY_APPLICATION_COLUMN_WIDTH_PIXELS, HISTORY_CONFIDENCE_COLUMN_WIDTH_PIXELS, HISTORY_TREE_MIN_ROWS, LEARNING_WORD_COLUMN_WIDTH_PIXELS, LEARNING_CONDITION_COLUMN_WIDTH_PIXELS, LEARNING_ACTION_COLUMN_WIDTH_PIXELS, LEARNING_TREE_HEIGHT_ROWS, DIAGNOSTICS_TEXT_HEIGHT_ROWS};
 use crate::hint_layout::settings_page;
 use crate::win32_controls::{self as w32, Brushes, Fonts, MessageKind, Themed, scaled};
 use crate::windows_backend::key_name_exists;
 use crate::windows_native::wide;
 use crate::windows_system::{WindowsApplicationCatalog, open_directory};
+use crate::windows_ui_model::{BackdropSystem, DwmBackdrop, WindowBackdrop, changes_look, dwm_backdrop_request, inside_any, look_rebuilds, window_backdrop};
 use crate::windows_ui_model::{hotkey_problem_text, is_hotkey_setting, settings_window_title, PROMPT_BORDER, UpdateController, SettingSpec, ControlKind, UpdateView, dark_from_apps_use_light_theme, update_view, PAGE_NAMES, UpdateSnapshot, py_str, truthy, Palette, palette, dark_theme, stepped_text, choice_value, parse_number, control_text, status_line, string_list, sorted_casefold, with_application, capture_hint_text, catalog_label, with_word, without, history_row, learning_count_text, rule_row, log_state_text, DiagnosticsInput, diagnostics_text, RESET_BUTTON_LABEL, RESET_BUTTON_HINT, autocorrection_settings, trigger_settings, application_settings, manual_switch_settings, hotkey_settings, windows_system_settings, windows_sound_file_problem, sound_file_head, update_settings, diagnostic_settings, rule_settings, locations_text, snippet_template_hint, snippet_count_text, snippet_row, snippet_settings, SnippetEditor};
 
 const LOGGER: &str = "keyswitch.desktop_ui";
@@ -252,6 +254,9 @@ struct Controls {
 struct Resources {
     fonts: Fonts,
     brushes: Brushes,
+    /// The colour key of the sidebar and the pages over a material (`backdrop_key`): what is painted with it lets the
+    /// material through.
+    key: HBRUSH,
 }
 
 struct State {
@@ -275,6 +280,12 @@ struct Ui {
     services: Services,
     resources: RefCell<Option<Resources>>,
     dark: Cell<Option<bool>>,
+    /// The background the window shows, and what it last asked of DWM for it.
+    backdrop: Cell<WindowBackdrop>,
+    dwm: Cell<DwmBackdrop>,
+    /// The sidebar's own window while the window shows a material; null with the solid background, where the sidebar is
+    /// painted on the frame.
+    sidebar: Cell<HWND>,
     dpi: Cell<i32>,
     active: Cell<usize>,
     pages: RefCell<Vec<Option<Rc<Page>>>>,
@@ -306,6 +317,17 @@ fn with_ui(action: impl FnOnce(&Rc<Ui>)) {
 
 fn system_dark() -> bool {
     dark_from_apps_use_light_theme(crate::windows_registry::NativeWindowsRegistry.read_apps_use_light_theme())
+}
+
+/// What the background of the window depends on in the system, read now.
+fn backdrop_system() -> BackdropSystem {
+    let (major, _, build) = w32::windows_version();
+    BackdropSystem {
+        major,
+        build,
+        transparency: crate::windows_registry::NativeWindowsRegistry.read_enable_transparency(),
+        high_contrast: w32::high_contrast(),
+    }
 }
 
 /// Registers the classes and makes the hidden frame window.
@@ -351,6 +373,11 @@ pub fn create(services: Services) -> Option<HWND> {
         if RegisterClassW(&raw const page) == 0 {
             return None;
         }
+        let sidebar_class = wide(SIDEBAR_CLASS);
+        let sidebar = WNDCLASSW { lpfnWndProc: Some(sidebar_proc), lpszClassName: sidebar_class.as_ptr(), ..page };
+        if RegisterClassW(&raw const sidebar) == 0 {
+            return None;
+        }
     }
     let dpi = unsafe_system_dpi();
     let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
@@ -391,6 +418,9 @@ pub fn create(services: Services) -> Option<HWND> {
         services,
         resources: RefCell::new(None),
         dark: Cell::new(None),
+        backdrop: Cell::new(WindowBackdrop::Solid),
+        dwm: Cell::new(DwmBackdrop::Untouched),
+        sidebar: Cell::new(null_mut()),
         dpi: Cell::new(if window_dpi > 0 { window_dpi } else { dpi }),
         active: Cell::new(0),
         pages: RefCell::new((0..PAGE_NAMES.len()).map(|_| None).collect()),
@@ -552,6 +582,17 @@ unsafe extern "system" fn page_proc(window: HWND, message: u32, wparam: WPARAM, 
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
+/// The sidebar's window over a material: what its controls tell their parent is what they tell the frame otherwise.
+unsafe extern "system" fn sidebar_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if let Some(ui) = ui()
+        && let Some(result) = ui.sidebar_message(window, message, wparam, lparam)
+    {
+        return result;
+    }
+    // SAFETY: the default procedure takes the arguments the system gave this one.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
 fn low_word(value: usize) -> usize {
     value & 0xFFFF
 }
@@ -567,6 +608,15 @@ impl Ui {
 
     fn theme_setting(&self) -> String {
         self.settings().get("appearance.theme").map_or_else(|| "system".to_owned(), |value| py_str(&value))
+    }
+
+    fn backdrop_setting(&self) -> String {
+        self.settings().get(ks_config::constants::APPEARANCE_BACKDROP.path()).map_or_else(String::new, |value| py_str(&value))
+    }
+
+    /// Windows draws a material behind the window: the sidebar and the pages are layers that let it through their key.
+    fn has_backdrop(&self) -> bool {
+        self.backdrop.get() != WindowBackdrop::Solid
     }
 
     fn setting_bool(&self, path: &str, default: bool) -> bool {
@@ -586,15 +636,49 @@ impl Ui {
                     (self.services.hints.opened)();
                     let theme = self.theme_setting();
                     self.apply_theme(&theme, true);
-                    self.build();
+                    // The layers over a material are made once the window is on the screen (WM_WINDOWPOSCHANGED): made
+                    // while it is hidden, they stayed empty when it came up, on Windows 11 build 26200.
+                    if !self.has_backdrop() {
+                        self.build();
+                    }
                 } else if wparam == 0 && lparam == 0 {
                     self.release();
+                }
+                None
+            }
+            WM_WINDOWPOSCHANGED if self.has_backdrop() => {
+                // SAFETY: for this message `lparam` points at the structure the system gave.
+                let flags = unsafe { (*lparam.pointer::<WINDOWPOS>()).flags };
+                if flags & SWP_SHOWWINDOW != 0 {
+                    self.build();
                 }
                 None
             }
             WM_SIZE => {
                 self.layout_frame();
                 None
+            }
+            WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+                // The transparency effects switched (WM_SETTINGCHANGE "ImmersiveColorSet") or a contrast theme came or went
+                // (all three): the background follows. The host still sees the message.
+                self.refresh_backdrop();
+                None
+            }
+            WM_MOUSEWHEEL if self.has_backdrop() => {
+                // The page's background lets the mouse through to the frame along with the material: the wheel over it
+                // still scrolls the page.
+                let panel = self.pages.borrow().get(self.active.get()).and_then(|page| page.as_ref().map(|page| page.panel))?;
+                w32::screen_point_over(panel, lparam).then(|| w32::send(panel, message, wparam, lparam))
+            }
+            WM_LBUTTONDOWN if self.has_backdrop() => {
+                // A layered window takes the mouse only where it is not the colour key: a click beside the letters of a
+                // page's name passes through the sidebar to the frame, which opens the page the button would and gives
+                // the button the keyboard focus a click on it gives, so the focus frame does not stay on another page's name.
+                let (index, button) = self.controls.borrow().navigation.iter().copied().enumerate().find(|&(_, button)| w32::client_point_over(self.window, lparam, button))?;
+                // SAFETY: the button is ours and lives on this thread.
+                unsafe { SetFocus(button) };
+                self.show_page(index);
+                Some(0)
             }
             WM_GETMINMAXINFO => {
                 let dpi = self.dpi.get();
@@ -674,10 +758,23 @@ impl Ui {
         }
     }
 
-    fn apply_theme(&self, theme: &str, when_changed: bool) {
-        let dark = dark_theme(theme, system_dark);
-        if when_changed && self.dark.get() == Some(dark) {
-            return;
+    /// Whether the controls were made again.
+    fn apply_theme(&self, theme: &str, when_changed: bool) -> bool {
+        self.apply_look(dark_theme(theme, system_dark), when_changed)
+    }
+
+    /// The scheme stays, the background is asked again: of the setting and of the system. Whether the controls were made
+    /// again.
+    fn refresh_backdrop(&self) -> bool {
+        self.dark.get().is_some_and(|dark| self.apply_look(dark, true))
+    }
+
+    /// Whether the controls were made again: those of a window that is not built yet are made when it is shown.
+    fn apply_look(&self, dark: bool, when_changed: bool) -> bool {
+        let wanted = window_backdrop(&self.backdrop_setting(), backdrop_system());
+        let shown = self.dark.get().map(|shown| (shown, self.backdrop.get()));
+        if !look_rebuilds(shown, (dark, wanted), when_changed) {
+            return false;
         }
         let rebuild = self.built.get();
         if rebuild {
@@ -685,9 +782,28 @@ impl Ui {
         }
         self.dark.set(Some(dark));
         w32::set_title_bar_dark(self.window, dark);
+        self.apply_backdrop(wanted);
         if rebuild {
             self.build();
         }
+        rebuild
+    }
+
+    /// Asks DWM for the material, only when it changes; one Windows refuses leaves the window solid.
+    fn apply_backdrop(&self, wanted: WindowBackdrop) {
+        let mut shown = wanted;
+        if let Some(request) = dwm_backdrop_request(wanted, self.dwm.get()) {
+            if w32::set_window_backdrop(self.window, request) {
+                self.dwm.set(request);
+            } else {
+                crate::log::error(LOGGER, &format!("DWM did not take the window background {request:?}; the window stays solid"));
+                w32::set_window_backdrop(self.window, DwmBackdrop::Default);
+                self.dwm.set(DwmBackdrop::Default);
+                shown = WindowBackdrop::Solid;
+            }
+        }
+        self.backdrop.set(shown);
+        w32::set_clip_children(self.window, shown == WindowBackdrop::Solid);
     }
 
     /// Makes the controls of the frame and of the page that is open.
@@ -698,7 +814,11 @@ impl Ui {
         self.built.set(true);
         let dark = self.dark.get().unwrap_or(false);
         let dpi = self.dpi.get();
-        *self.resources.borrow_mut() = Some(Resources { fonts: Fonts::new(dpi), brushes: Brushes::new(palette(dark)) });
+        let key = w32::solid_brush(crate::windows_ui_model::backdrop_key(dark, self.backdrop.get()));
+        *self.resources.borrow_mut() = Some(Resources { fonts: Fonts::new(dpi), brushes: Brushes::new(palette(dark)), key });
+        // The frame takes the colours of the new look at once: after a material was given up it kept the black that had
+        // let the material through, and showed it for as long as the controls took to make.
+        w32::erase_now(self.window);
         self.actions.borrow_mut().clear();
         self.build_sidebar();
         let active = self.active.get();
@@ -724,11 +844,15 @@ impl Ui {
             w32::destroy(*hwnd);
         }
         w32::destroy(controls.tooltip);
+        w32::destroy(self.sidebar.replace(null_mut()));
+        // The fields of the abbreviation editor are gone with the page: what they show next is a new abbreviation.
+        self.state.borrow_mut().snippet_editor.start_new();
         self.settings_controls.borrow_mut().clear();
         self.actions.borrow_mut().clear();
         if let Some(resources) = self.resources.borrow_mut().take() {
             resources.fonts.destroy();
             resources.brushes.destroy();
+            w32::delete_object(resources.key);
         }
     }
 
@@ -745,8 +869,27 @@ impl Ui {
     fn build_sidebar(&self) {
         let dpi = self.dpi.get();
         let mut controls = Controls::default();
+        // Over a material the sidebar is a layer of its own, painted in the colour key where the material shows; with the
+        // solid background its controls sit on the frame, as they always have.
+        let parent = if self.has_backdrop() {
+            let client = w32::client_rect(self.window);
+            let sidebar = w32::create_window(
+                SIDEBAR_CLASS,
+                "",
+                WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+                WS_EX_CONTROLPARENT | WS_EX_LAYERED,
+                self.window,
+                0,
+                (0, 0, scaled(DESKTOP_SIDEBAR_WIDTH_PIXELS, dpi), client.bottom),
+            );
+            w32::set_color_key(sidebar, self.key_color());
+            self.sidebar.set(sidebar);
+            sidebar
+        } else {
+            self.window
+        };
         let label = |text: &str, font: windows_sys::Win32::Graphics::Gdi::HFONT| {
-            let hwnd = w32::create_window("STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0, self.window, 0, (0, 0, 10, 10));
+            let hwnd = w32::create_window("STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0, parent, 0, (0, 0, 10, 10));
             w32::set_font(hwnd, font);
             hwnd
         };
@@ -755,7 +898,7 @@ impl Ui {
         controls.sidebar_labels.push(label("умная раскладка EN / RU", fonts.base));
         for (index, (_, title)) in PAGE_NAMES.iter().enumerate() {
             let id = self.new_id(Action::Navigate(index));
-            let button = w32::create_window("BUTTON", title, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW.to::<u32>(), 0, self.window, id, (0, 0, 10, 10));
+            let button = w32::create_window("BUTTON", title, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW.to::<u32>(), 0, parent, id, (0, 0, 10, 10));
             controls.navigation.push(button);
         }
         let state = self.state.borrow();
@@ -818,10 +961,20 @@ impl Ui {
         for panel in panels {
             place(panel, sidebar_width, 0, (client.right - sidebar_width).max(0), client.bottom);
         }
+        let sidebar = self.sidebar.get();
+        if !sidebar.is_null() {
+            place(sidebar, 0, 0, sidebar_width, client.bottom);
+            w32::invalidate(sidebar);
+        }
         w32::invalidate(self.window);
     }
 
     fn erase_frame(&self, hdc: HDC) {
+        if self.has_backdrop() {
+            // The material shows through all of the frame: the sidebar and the pages are layers over it.
+            w32::fill_rect(hdc, &w32::client_rect(self.window), w32::material_brush());
+            return;
+        }
         let Some(resources) = self.resources.borrow().as_ref().map(|resources| (resources.brushes.sidebar, resources.brushes.background, resources.brushes.palette)) else {
             return;
         };
@@ -848,8 +1001,53 @@ impl Ui {
         let palette = resources.brushes.palette;
         let controls = self.controls.borrow();
         let muted = controls.sidebar_labels.get(1) == Some(&control) || controls.sidebar_status == control;
+        if self.has_backdrop() {
+            // Over the material: the text of the pages, on the colour key.
+            w32::set_label_colors(hdc, if muted { palette.muted } else { palette.foreground }.colorref(), self.key_color());
+            return Some(resources.key.to::<LRESULT>());
+        }
         w32::set_label_colors(hdc, if muted { palette.sidebar_muted } else { palette.sidebar_text }.colorref(), palette.sidebar.colorref());
         Some(resources.brushes.sidebar.to::<LRESULT>())
+    }
+
+    /// The colour key of the layers over the material, for the scheme and the material of the window.
+    fn key_color(&self) -> u32 {
+        crate::windows_ui_model::backdrop_key(self.dark.get().unwrap_or(false), self.backdrop.get()).colorref()
+    }
+
+    /// The sidebar's layer over the material: the colour key, and the separator under the navigation.
+    fn sidebar_message(&self, sidebar: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        match message {
+            WM_ERASEBKGND => {
+                let hdc = wparam.pointer_mut::<std::ffi::c_void>();
+                let resources = self.resources.borrow();
+                let resources = resources.as_ref()?;
+                let brushes = &resources.brushes;
+                let client = w32::client_rect(sidebar);
+                w32::fill_rect(hdc, &client, resources.key);
+                if let Some(button) = self.controls.borrow().navigation.last().copied() {
+                    let dpi = self.dpi.get();
+                    let y = window_rect_in(sidebar, button).bottom + scaled(SIDEBAR_SEPARATOR_PADDING_Y_PIXELS, dpi);
+                    let pad = scaled(SIDEBAR_PADDING_X_PIXELS, dpi);
+                    let brush = w32::solid_brush(brushes.palette.line);
+                    w32::fill_rect(hdc, &RECT { left: pad, top: y, right: client.right - pad, bottom: y + 1 }, brush);
+                    w32::delete_object(brush);
+                }
+                Some(1)
+            }
+            WM_CTLCOLORSTATIC => self.frame_ctlcolor(wparam.pointer_mut::<std::ffi::c_void>(), lparam.pointer_mut::<std::ffi::c_void>()),
+            WM_DRAWITEM => {
+                // SAFETY: for this message `lparam` points at the structure the system gave.
+                let item = unsafe { &*lparam.pointer::<DRAWITEMSTRUCT>() };
+                self.draw_item(item);
+                Some(1)
+            }
+            WM_COMMAND => {
+                self.command(low_word(wparam), high_word(wparam), lparam.pointer_mut::<std::ffi::c_void>());
+                Some(0)
+            }
+            _ => None,
+        }
     }
 
     fn draw_item(&self, item: &DRAWITEMSTRUCT) {
@@ -861,6 +1059,11 @@ impl Ui {
             Some(Action::Navigate(index)) => {
                 let selected = index == self.active.get();
                 let palette = resources.brushes.palette;
+                if self.has_backdrop() && !selected {
+                    // Over the material the names of the pages are in the colour of the pages' text.
+                    w32::draw_navigation(item, resources.key, palette.foreground.colorref(), resources.fonts.base, self.dpi.get());
+                    return;
+                }
                 let color = if selected { palette.accent } else { palette.sidebar };
                 let brush = w32::solid_brush(color);
                 w32::draw_navigation(item, brush, palette.sidebar_text.colorref(), resources.fonts.base, self.dpi.get());
@@ -918,15 +1121,20 @@ impl Ui {
         }
         let client = w32::client_rect(self.window);
         let sidebar_width = scaled(DESKTOP_SIDEBAR_WIDTH_PIXELS, self.dpi.get());
+        // Over a material the page is a layer: opaque, save its background in the colour key, where the material shows.
+        let backdrop = self.has_backdrop();
         let panel = w32::create_window(
             PAGE_CLASS,
             "",
             WS_CHILD | WS_CLIPCHILDREN | WS_VSCROLL,
-            WS_EX_CONTROLPARENT,
+            WS_EX_CONTROLPARENT | if backdrop { WS_EX_LAYERED } else { 0 },
             self.window,
             0,
             (sidebar_width, 0, (client.right - sidebar_width).max(0), client.bottom),
         );
+        if backdrop {
+            w32::set_color_key(panel, self.key_color());
+        }
         w32::apply_control_theme(panel, self.dark.get().unwrap_or(false), Themed::Explorer);
         let page = Rc::new(Page {
             panel,
@@ -1000,7 +1208,7 @@ impl Ui {
         let mut client = w32::client_rect(page.panel);
         for pass in 0..2 {
             let width = client.right - 2 * scaled(PAGE_PADDING_X_PIXELS, dpi);
-            let mut context = Layout { dpi, fonts: &self.fonts(), moves: Vec::new(), viewport: client.bottom, page };
+            let mut context = Layout { cards: self.has_backdrop(), dpi, fonts: &self.fonts(), moves: Vec::new(), viewport: client.bottom, page };
             let end = layout_nodes(&mut nodes, scaled(PAGE_PADDING_X_PIXELS, dpi), width.max(scaled(120, dpi)), scaled(PAGE_CONTENT_PADDING_Y_PIXELS, dpi), &mut context);
             let content = end + scaled(PAGE_CONTENT_PADDING_Y_PIXELS, dpi) - scaled(SECTION_BOTTOM_MARGIN_PIXELS, dpi).min(end);
             page.content_height.set(content);
@@ -1046,13 +1254,20 @@ impl Ui {
     fn page_message(&self, panel: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match message {
             WM_ERASEBKGND => {
-                let brush = self.resources.borrow().as_ref().map(|resources| resources.brushes.content)?;
+                let backdrop = self.has_backdrop();
+                let brush = self.resources.borrow().as_ref().map(|resources| if backdrop { resources.key } else { resources.brushes.content })?;
                 let rect = w32::client_rect(panel);
                 w32::fill_rect(wparam.pointer_mut::<std::ffi::c_void>(), &rect, brush);
                 Some(1)
             }
             WM_PAINT => {
                 self.paint_page(panel);
+                Some(0)
+            }
+            WM_PRINTCLIENT if self.has_backdrop() => {
+                // A themed button or box draws its parent's background behind its rounded corners: on a card that is
+                // the card, not the colour key (which would let the material through at the corners).
+                self.paint_cards(panel, wparam.pointer_mut::<std::ffi::c_void>());
                 Some(0)
             }
             WM_SIZE => {
@@ -1120,6 +1335,11 @@ impl Ui {
                         LabelStyle::CardTitleModified => palette.accent,
                         LabelStyle::CardTitleHint => PROMPT_BORDER,
                     };
+                    if self.has_backdrop() && !self.on_card(&page, control) {
+                        // A label on the page's background: the material shows around its letters.
+                        w32::set_label_colors(hdc, color.colorref(), self.key_color());
+                        return Some(resources.key.to::<LRESULT>());
+                    }
                     w32::set_label_colors(hdc, color.colorref(), palette.content.colorref());
                     return Some(resources.brushes.content.to::<LRESULT>());
                 }
@@ -1135,17 +1355,31 @@ impl Ui {
         let mut paint: PAINTSTRUCT = unsafe { std::mem::zeroed() };
         // SAFETY: balanced with EndPaint below on the same window.
         let hdc = unsafe { BeginPaint(panel, &raw mut paint) };
+        self.paint_cards(panel, hdc);
+        // SAFETY: ends the paint begun above.
+        unsafe { EndPaint(panel, &raw const paint) };
+    }
+
+    /// The sections of the page, their titles and the marks of the settings, drawn into `hdc`.
+    fn paint_cards(&self, panel: HWND, hdc: HDC) {
         if let (Some(page), Some(resources)) = (self.page_of(panel), self.resources.borrow().as_ref()) {
             let palette = resources.brushes.palette;
             let scroll = page.scroll.get();
             let dpi = self.dpi.get();
             if let Ok(nodes) = page.nodes.try_borrow() {
                 let marked = page.marked.borrow();
-                paint_nodes(&nodes, hdc, &PaintContext { scroll, dpi, palette, frame_font: resources.fonts.frame, settings: self.settings(), controls: &self.settings_controls.borrow(), marked: marked.as_deref() });
+                paint_nodes(&nodes, hdc, &PaintContext { cards: self.has_backdrop(), scroll, dpi, palette, frame_font: resources.fonts.frame, settings: self.settings(), controls: &self.settings_controls.borrow(), marked: marked.as_deref() });
             }
         }
-        // SAFETY: ends the paint begun above.
-        unsafe { EndPaint(panel, &raw const paint) };
+    }
+
+    /// Whether the control stands on a card of the page rather than on its background.
+    fn on_card(&self, page: &Page, control: HWND) -> bool {
+        let Ok(nodes) = page.nodes.try_borrow() else { return true };
+        let mut cards = Vec::new();
+        card_rects(&nodes, &mut cards);
+        let rect = window_rect_in(page.panel, control);
+        inside_any(&cards, (rect.left, rect.top + page.scroll.get()))
     }
 
     // ------------------------------------------------------------------------------------------- the commands
@@ -1393,17 +1627,24 @@ impl Ui {
             }
         };
         if let Some(value) = stored {
-            if let Err(error) = self.settings().set(&spec.path, value, true) {
+            let saved = self.settings().set(&spec.path, value, true);
+            if let Err(error) = &saved {
                 logsetup::warning(LOGGER, &format!("Не удалось сохранить настройку {}: {error}", spec.path));
             }
-            self.update_modified(&spec.path);
-            self.relayout_all();
+            // A stored setting of the look is left to the store's word through the queue (`apply_setting`), which makes
+            // the controls again first: hidden here, the reset button left a hole in the card, the material showing
+            // through it, for as long as the new controls took to make. When storing failed no word comes.
+            if saved.is_err() || !changes_look(&spec.path) {
+                self.update_modified(&spec.path);
+                self.relayout_all();
+            }
         }
     }
 
     fn restore_default(&self, index: usize) {
         let path = self.settings_controls.borrow()[index].spec.path.clone();
-        if !matches!(self.settings().restore_default(&path), Ok(true)) {
+        // A setting of the look is left to the queue, which makes the controls again first (`save_control` says why).
+        if !matches!(self.settings().restore_default(&path), Ok(true)) || changes_look(&path) {
             return;
         }
         // The controls follow the store through the queue; showing the restored value now keeps the button honest.
@@ -1452,8 +1693,16 @@ impl Ui {
         }
     }
 
+    /// The look goes first: when it makes the controls again, they take the stored values as they are made, and the old
+    /// ones are left alone. Laid out again just before they went, the old page lost its background at once and had no
+    /// time to paint the cards over it: over a material, the material showed through the cards (where the reset button
+    /// hid, or the whole card) for as long as the new controls took to make.
     fn apply_setting(&self, path: &str, value: &Value) {
         if path == "*" {
+            let theme = self.theme_setting();
+            if self.apply_theme(&theme, false) {
+                return;
+            }
             let paths: Vec<String> = self.settings_controls.borrow().iter().map(|setting| setting.spec.path.clone()).collect();
             for path in paths {
                 let value = self.settings().get(&path);
@@ -1461,18 +1710,22 @@ impl Ui {
                 self.update_modified(&path);
             }
             self.relayout_all();
-            let theme = self.theme_setting();
-            self.apply_theme(&theme, false);
             self.refresh_exclusion_lists();
+            return;
+        }
+        let rebuilt = match path {
+            _ if path == ks_config::constants::APPEARANCE_THEME.path() => self.apply_theme(&py_str(value), false),
+            _ if path == ks_config::constants::APPEARANCE_BACKDROP.path() => self.refresh_backdrop(),
+            _ => false,
+        };
+        if rebuilt {
             return;
         }
         self.update_modified(path);
         self.apply_control_value(path, Some(value));
         self.relayout_all();
-        match path {
-            "appearance.theme" => self.apply_theme(&py_str(value), false),
-            "exclusions.applications" | "exclusions.words" => self.refresh_exclusion_lists(),
-            _ => {}
+        if matches!(path, "exclusions.applications" | "exclusions.words") {
+            self.refresh_exclusion_lists();
         }
     }
 
@@ -2014,6 +2267,8 @@ fn window_rect_in(parent: HWND, child: HWND) -> RECT {
 // ------------------------------------------------------------------------------------------------ layout of a page
 
 struct Layout<'a> {
+    /// The sections are cards over a material (`paint_nodes`).
+    cards: bool,
     dpi: i32,
     fonts: &'a Fonts,
     moves: Vec<(HWND, i32, i32, i32, i32)>,
@@ -2022,6 +2277,9 @@ struct Layout<'a> {
 }
 
 fn apply_moves(moves: &[(HWND, i32, i32, i32, i32)], scroll: i32) {
+    // Each window moved is painted anew rather than from its old pixels: a text that wraps at another width kept the
+    // pieces of its old lines where they still fell inside the new rectangle.
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
     // SAFETY: the windows are ours; a window that failed to move leaves the batch intact.
     unsafe {
         let mut batch = BeginDeferWindowPos(moves.len().low::<i32>());
@@ -2029,7 +2287,7 @@ fn apply_moves(moves: &[(HWND, i32, i32, i32, i32)], scroll: i32) {
             if batch.is_null() {
                 break;
             }
-            batch = DeferWindowPos(batch, *hwnd, null_mut(), *x, *y - scroll, *w, *h, SWP_NOZORDER | SWP_NOACTIVATE);
+            batch = DeferWindowPos(batch, *hwnd, null_mut(), *x, *y - scroll, *w, *h, flags);
         }
         if !batch.is_null() {
             EndDeferWindowPos(batch);
@@ -2081,8 +2339,16 @@ fn layout_nodes(nodes: &mut [Node], x: i32, width: i32, mut y: i32, context: &mu
                 let inner_x = x + scaled(SECTION_PADDING_X_PIXELS, dpi);
                 let inner_width = width - 2 * scaled(SECTION_PADDING_X_PIXELS, dpi);
                 let start = y;
-                let end = layout_nodes(children, inner_x, inner_width, y + title_height + scaled(SECTION_PADDING_Y_PIXELS, dpi) / 2, context);
-                *rect = RECT { left: x, top: start + title_height / 2, right: x + width, bottom: end + scaled(SECTION_PADDING_Y_PIXELS, dpi) };
+                // A frame has its title on its top line; a card over the material has it above, on the page's
+                // background, and the card starts under it.
+                let (top, first) = if context.cards {
+                    let top = start + title_height + scaled(CARD_TITLE_GAP_PIXELS, dpi);
+                    (top, top + scaled(SECTION_PADDING_Y_PIXELS, dpi))
+                } else {
+                    (start + title_height / 2, y + title_height + scaled(SECTION_PADDING_Y_PIXELS, dpi) / 2)
+                };
+                let end = layout_nodes(children, inner_x, inner_width, first, context);
+                *rect = RECT { left: x, top, right: x + width, bottom: end + scaled(SECTION_PADDING_Y_PIXELS, dpi) };
                 y = rect.bottom + scaled(SECTION_BOTTOM_MARGIN_PIXELS, dpi);
             }
             Node::Columns { left, right } => {
@@ -2162,6 +2428,8 @@ fn layout_setting(setting: &mut SettingNode, x: i32, width: i32, mut y: i32, con
 }
 
 struct PaintContext<'a> {
+    /// The sections are cards over a material: filled, their titles above them.
+    cards: bool,
     scroll: i32,
     dpi: i32,
     palette: Palette,
@@ -2169,6 +2437,23 @@ struct PaintContext<'a> {
     settings: &'a SettingsStore,
     controls: &'a [SettingControl],
     marked: Option<&'a str>,
+}
+
+/// The rectangles of the sections and hint cards of a page, as `(left, top, right, bottom)` in the page's coordinates.
+fn card_rects(nodes: &[Node], cards: &mut Vec<(i32, i32, i32, i32)>) {
+    for node in nodes {
+        match node {
+            Node::Section { children, rect, .. } | Node::HintCard { children, rect, .. } => {
+                cards.push((rect.left, rect.top, rect.right, rect.bottom));
+                card_rects(children, cards);
+            }
+            Node::Columns { left, right } => {
+                card_rects(left, cards);
+                card_rects(right, cards);
+            }
+            Node::Label(_) | Node::Row { .. } | Node::List { .. } | Node::Setting(_) => {}
+        }
+    }
 }
 
 /// The top of the row of the setting `path`, where the page has it.
@@ -2187,6 +2472,18 @@ fn paint_nodes(nodes: &[Node], hdc: HDC, context: &PaintContext<'_>) {
             Node::Section { title, children, rect } | Node::HintCard { title, children, rect, .. } => {
                 let shifted = RECT { left: rect.left, top: rect.top - context.scroll, right: rect.right, bottom: rect.bottom - context.scroll };
                 let frame = if matches!(node, Node::HintCard { .. }) { PROMPT_BORDER } else { context.palette.line };
+                if context.cards {
+                    let brush = w32::solid_brush(context.palette.content);
+                    w32::fill_rect(hdc, &shifted, brush);
+                    w32::delete_object(brush);
+                    w32::frame_rect(hdc, &shifted, frame.colorref());
+                    let height = w32::line_height(context.frame_font);
+                    let top = shifted.top - scaled(CARD_TITLE_GAP_PIXELS, context.dpi) - height;
+                    let mut title_rect = RECT { left: shifted.left, top, right: shifted.right, bottom: top + height };
+                    w32::draw_label_text(hdc, title, &mut title_rect, context.frame_font, context.palette.foreground.colorref());
+                    paint_nodes(children, hdc, context);
+                    continue;
+                }
                 w32::frame_rect(hdc, &shifted, frame.colorref());
                 let title_text = format!(" {title} ");
                 let mut text_rect = RECT {
@@ -2508,8 +2805,9 @@ impl Builder<'_> {
     }
 
     fn appearance(&mut self) -> Vec<Node> {
+        let (major, _, build) = w32::windows_version();
         let mut children = Vec::new();
-        for spec in windows_system_settings() {
+        for spec in windows_system_settings(major, build) {
             children.push(self.setting(&spec));
             if spec.path == GENERAL_SOUND_FILE.path() {
                 // The buttons go right under the field they fill and play, not at the end of the section.

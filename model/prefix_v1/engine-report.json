@@ -277,7 +277,7 @@
     "crates/ks-backend/src/system_model.rs": "4fe1ac7dbf6d0a465824740bb5e1483d89550c30a8b4f4ff34310bd2e0f1ae2f",
     "crates/ks-config/src/app_quirks.rs": "46d8b8b43e7cbf043acaff558cdfe7ee7d43a4163794a3623de71f70f143f605",
     "crates/ks-config/src/config.rs": "70349abe49bbefb50a5fb11f9400bb96d7eb7eb7fe6531780d16a8ccfa4ce1db",
-    "crates/ks-config/src/constants.rs": "57554415730c9ac8282841531f06aaad96c66a30b82cb8271d291e2cc62e742f",
+    "crates/ks-config/src/constants.rs": "c06efe98ee80a20dcf49b912e72f68b4cb833878fdbc6ed98d57281cfe889e21",
     "crates/ks-config/src/history.rs": "dbfa4db6c90bee6a15869fa6976eb10a943ad8b12919de94548be1a8e6877aff",
     "crates/ks-config/src/indicator.rs": "e23bce05e4d1d184f8b8fe5266b37499142417de4730578b97e507da74383a1c",
     "crates/ks-config/src/installation.rs": "e020379b678c8c0138a8f78d271b7be8bc7ba8f60aa212fdf3401bce9c63005b",
@@ -556,8 +556,8 @@
     }
   },
   "runtime_regression": {
-    "previous_report": "model/prefix_v1/engine-history/cd0bdd0462c518eeb8663287d0695f09b55a46edf656faaafe3b5f1500d9b05d.json",
-    "previous_sha256": "cd0bdd0462c518eeb8663287d0695f09b55a46edf656faaafe3b5f1500d9b05d"
+    "previous_report": "model/prefix_v1/engine-history/5f8302c8c05a97e3c1ee1a3c47fa76d973c7b3474f7c3683272bd829d637dece.json",
+    "previous_sha256": "5f8302c8c05a97e3c1ee1a3c47fa76d973c7b3474f7c3683272bd829d637dece"
   },
   "schema_version": 1,
   "scope": "in-process physical keys/live layout/exact final text/two spaces; separate observed and simulated field contexts; not native OS proof",

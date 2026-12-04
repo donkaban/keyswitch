@@ -16,38 +16,47 @@ use std::time::Duration;
 
 use ks_ui::constants::CORRECTION_SOUND_LONGEST_SECONDS;
 use ks_ui::windows_ui_model::{sound_file_head, windows_sound_file_problem};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWM_SYSTEMBACKDROP_TYPE, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::{
-    InvalidateRect,
-    CreateFontIndirectW, CreateFontW, CreatePen, CreateSolidBrush, DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DT_WORDBREAK, DeleteObject, DrawFocusRect, DrawTextW, Ellipse, FillRect, GetDC, GetDeviceCaps, GetTextExtentPoint32W, HBRUSH,
-    HFONT, HGDIOBJ, LOGPIXELSY, LineTo, MoveToEx, PS_SOLID, Rectangle, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    InvalidateRect, RDW_ERASE, RDW_ERASENOW, RDW_INVALIDATE, RedrawWindow,
+    BLACK_BRUSH, ClientToScreen, CreateFontIndirectW, CreateFontW, CreatePen, CreateSolidBrush, DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
+    DT_VCENTER, DT_WORDBREAK, DeleteObject, DrawFocusRect, DrawTextW, Ellipse, FillRect, GetDC, GetDeviceCaps, GetStockObject,
+    GetTextExtentPoint32W, HBRUSH, HFONT, HGDIOBJ, LOGPIXELSY, LineTo, MoveToEx, PS_SOLID, Rectangle, ReleaseDC, SelectObject,
+    SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_PATHMUSTEXIST, OPENFILENAMEW};
 use windows_sys::Win32::UI::Controls::{
     DRAWITEMSTRUCT, ODS_FOCUS,
     LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVIF_TEXT, LVITEMW, LVM_DELETEALLITEMS, LVM_GETNEXTITEM,
     LVM_INSERTCOLUMNW, LVM_INSERTITEMW, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMCOUNT, LVM_SETITEMTEXTW, LVM_SETBKCOLOR,
     LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, LVNI_SELECTED, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_REPORT,
-    LVS_SHOWSELALWAYS, SetWindowTheme,
+    LVS_SHOWSELALWAYS, MARGINS, SetWindowTheme,
 };
 use windows_sys::Win32::UI::HiDpi::SystemParametersInfoForDpi;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_FINDSTRINGEXACT, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT, CB_SETCURSEL, CB_SETITEMHEIGHT,
-    CreateWindowExW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetParent, GetWindowLongPtrW, GetWindowTextLengthW,
-    GetWindowTextW, LB_ADDSTRING, LB_GETCURSEL, LB_GETTEXT, LB_GETTEXTLEN, LB_RESETCONTENT, MB_ICONERROR,
-    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MessageBoxW, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS,
-    SendMessageW, SetWindowLongPtrW, SetWindowTextW, WM_MOUSEWHEEL, WM_SETFONT,
+    CreateWindowExW, DestroyWindow, GWL_STYLE, GWLP_USERDATA, GetClientRect, GetParent, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, LB_ADDSTRING, LB_GETCURSEL, LB_GETTEXT, LB_GETTEXTLEN, LB_RESETCONTENT, LWA_COLORKEY,
+    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MessageBoxW, NONCLIENTMETRICSW, SPI_GETHIGHCONTRAST,
+    SPI_GETNONCLIENTMETRICS, SendMessageW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, SystemParametersInfoW,
+    WM_MOUSEWHEEL, WM_SETFONT, WS_CLIPCHILDREN,
 };
 
+use crate::constants::{CHECK_MARK_COLOR, WHEEL_GUARD_SUBCLASS_ID};
 use crate::windows_native::wide;
-use crate::windows_ui_model::Palette;
+use crate::windows_ui_model::{DwmBackdrop, Palette, inside_any};
 
 #[must_use]
 pub fn scaled(pixels: i32, dpi: i32) -> i32 {
@@ -89,6 +98,13 @@ pub fn client_rect(window: HWND) -> RECT {
 pub fn invalidate(window: HWND) {
     // SAFETY: takes a handle by value; a null rectangle is the whole client area.
     unsafe { InvalidateRect(window, null(), 1) };
+}
+
+/// Erases the whole client area of the window now, before the function returns, rather than when the message loop
+/// next comes to paint it.
+pub fn erase_now(window: HWND) {
+    // SAFETY: takes a handle by value; null rectangle and region are the whole client area.
+    unsafe { RedrawWindow(window, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ERASENOW) };
 }
 
 /// `CreateWindowExW` with a class given by name; the id goes in the menu parameter, as for a child control.
@@ -328,6 +344,100 @@ pub fn set_title_bar_dark(window: HWND, dark: bool) {
     }
 }
 
+// ------------------------------------------------------------------------------------------ the system backdrop
+
+/// The running Windows major, minor and build numbers as `RtlGetVersion` reports them: the real ones, which no
+/// compatibility manifest changes (Windows 11 reports major 10).
+#[must_use]
+pub fn windows_version() -> (u32, u32, u32) {
+    // SAFETY: RtlGetVersion fills the structure whose size it is told.
+    unsafe {
+        let mut info: OSVERSIONINFOW = std::mem::zeroed();
+        info.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>().low::<u32>();
+        RtlGetVersion(&raw mut info);
+        (info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber)
+    }
+}
+
+/// Asks DWM for the material behind the window (`DWMWA_SYSTEMBACKDROP_TYPE`) and lays the frame over the whole client
+/// area for a material, or takes both back to what every window has; true when DWM took both calls.
+pub fn set_window_backdrop(window: HWND, backdrop: DwmBackdrop) -> bool {
+    let (kind, extent): (DWM_SYSTEMBACKDROP_TYPE, i32) = match backdrop {
+        DwmBackdrop::Untouched | DwmBackdrop::Default => (DWMSBT_AUTO, 0),
+        DwmBackdrop::Mica => (DWMSBT_MAINWINDOW, -1),
+        DwmBackdrop::Acrylic => (DWMSBT_TRANSIENTWINDOW, -1),
+    };
+    let margins = MARGINS { cxLeftWidth: extent, cxRightWidth: extent, cyTopHeight: extent, cyBottomHeight: extent };
+    // SAFETY: the margins and the attribute's value (a DWORD of four bytes) are plain values that live through the calls.
+    unsafe {
+        let extended = DwmExtendFrameIntoClientArea(window, &raw const margins);
+        let typed = DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE.to::<u32>(), std::ptr::from_ref(&kind).cast::<c_void>(), 4);
+        extended >= 0 && typed >= 0
+    }
+}
+
+/// A contrast theme is on (`SPI_GETHIGHCONTRAST`, `HCF_HIGHCONTRASTON`); false when the system does not say.
+#[must_use]
+pub fn high_contrast() -> bool {
+    let mut info = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>().low::<u32>(), dwFlags: 0, lpszDefaultScheme: null_mut() };
+    // SAFETY: the structure is initialised with its size and lives through the call, which fills it.
+    let answered = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, info.cbSize, (&raw mut info).cast::<c_void>(), 0) };
+    answered != 0 && info.dwFlags & HCF_HIGHCONTRASTON != 0
+}
+
+/// Makes a layered window (`WS_EX_LAYERED`) opaque, save the pixels painted in `key`, which show what lies behind it:
+/// for a child window, its parent and the material behind the parent. Its mouse messages pass through those pixels too.
+pub fn set_color_key(window: HWND, key: u32) {
+    // SAFETY: a plain call on a window of this thread.
+    unsafe { SetLayeredWindowAttributes(window, key, u8::MAX, LWA_COLORKEY) };
+}
+
+/// Whether the window's painting leaves out the areas of its child windows (`WS_CLIPCHILDREN`). Over a material the
+/// frame paints under its layers too, so that no colour left there from the solid background shows through their key.
+pub fn set_clip_children(window: HWND, clip: bool) {
+    // SAFETY: reads and writes the style word of a window of this thread.
+    unsafe {
+        let style = GetWindowLongPtrW(window, GWL_STYLE).to::<isize>();
+        let flag = WS_CLIPCHILDREN.to::<isize>();
+        let wanted = if clip { style | flag } else { style & !flag };
+        if wanted != style {
+            SetWindowLongPtrW(window, GWL_STYLE, wanted.to());
+        }
+    }
+}
+
+/// The stock black brush: in a window whose frame covers the client area its pixels, alpha included, are all zero, and
+/// DWM shows the material there.
+#[must_use]
+pub fn material_brush() -> HBRUSH {
+    // SAFETY: a stock object of the system, never deleted.
+    unsafe { GetStockObject(BLACK_BRUSH) }
+}
+
+/// Whether the point on the screen a mouse message carries in `lparam` lies over the window.
+#[must_use]
+pub fn screen_point_over(window: HWND, lparam: LPARAM) -> bool {
+    let x = lparam.low::<u16>().bits::<i16>().to::<i32>();
+    let y = (lparam >> 16).low::<u16>().bits::<i16>().to::<i32>();
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: fills the rectangle it is given; a stale window fails the call and leaves it empty.
+    unsafe { GetWindowRect(window, &raw mut rect) };
+    inside_any(&[(rect.left, rect.top, rect.right, rect.bottom)], (x, y))
+}
+
+/// Whether the point a mouse button message of `parent` carries in `lparam`, in `parent`'s client coordinates, lies
+/// over the window.
+pub fn client_point_over(parent: HWND, lparam: LPARAM, window: HWND) -> bool {
+    let mut point = POINT { x: lparam.low::<u16>().bits::<i16>().to::<i32>(), y: (lparam >> 16).low::<u16>().bits::<i16>().to::<i32>() };
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: both calls fill the structure they are given; a stale window fails the call and leaves it as it was.
+    unsafe {
+        ClientToScreen(parent, &raw mut point);
+        GetWindowRect(window, &raw mut rect);
+    }
+    inside_any(&[(rect.left, rect.top, rect.right, rect.bottom)], (point.x, point.y))
+}
+
 // -------------------------------------------------------------------------------------- owner-drawn buttons
 
 const STATE_CHECKED: isize = 1;
@@ -414,7 +524,7 @@ pub fn draw_choice(item: &DRAWITEMSTRUCT, brushes: &Brushes, font: HFONT, dpi: i
                 });
                 DeleteObject(dot);
             } else {
-                let pen = CreatePen(PS_SOLID, scaled(2, dpi).max(2), 0x00ff_ffff);
+                let pen = CreatePen(PS_SOLID, scaled(2, dpi).max(2), CHECK_MARK_COLOR);
                 let old_pen = SelectObject(hdc, pen);
                 let unit = size.to::<f32>() / 16.0;
                 let at = |x: f32, y: f32| ((left.to::<f32>() + x * unit).to::<i32>(), (top.to::<f32>() + y * unit).to::<i32>());
@@ -498,7 +608,7 @@ pub fn frame_rect(hdc: *mut c_void, rect: &RECT, color: u32) {
     unsafe {
         let pen = CreatePen(PS_SOLID, 1, color);
         let old_pen = SelectObject(hdc, pen);
-        let old_brush = SelectObject(hdc, windows_sys::Win32::Graphics::Gdi::GetStockObject(windows_sys::Win32::Graphics::Gdi::NULL_BRUSH));
+        let old_brush = SelectObject(hdc, GetStockObject(windows_sys::Win32::Graphics::Gdi::NULL_BRUSH));
         Rectangle(hdc, rect.left, rect.top, rect.right, rect.bottom);
         SelectObject(hdc, old_pen);
         SelectObject(hdc, old_brush);
@@ -520,7 +630,7 @@ unsafe extern "system" fn wheel_guard(window: HWND, message: u32, wparam: WPARAM
 
 pub fn guard_wheel(window: HWND) {
     // SAFETY: the procedure is a plain function that outlives the window.
-    unsafe { SetWindowSubclass(window, Some(wheel_guard), 1, 0) };
+    unsafe { SetWindowSubclass(window, Some(wheel_guard), WHEEL_GUARD_SUBCLASS_ID, 0) };
 }
 
 // ------------------------------------------------------------------------------------------------- list boxes

@@ -496,6 +496,10 @@ pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Unin
 /// The user's light or dark mode for apps, where the darkdetect library reads it.
 pub const PERSONALIZE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 pub const APPS_USE_LIGHT_THEME_VALUE: &str = "AppsUseLightTheme";
+/// Settings -> Personalization -> Colors -> Transparency effects: 1 on, 0 off. Microsoft documents no such value; the
+/// switch was seen writing it on Windows 11 build 26200, and Windows then tells every window `WM_SETTINGCHANGE` with
+/// "ImmersiveColorSet".
+pub const ENABLE_TRANSPARENCY_VALUE: &str = "EnableTransparency";
 /// "Key name: 255 characters" (Registry element size limits, Microsoft Learn), and the terminating zero.
 pub const REGISTRY_KEY_NAME_BUFFER_CHARACTERS: usize = 256;
 /// The first read of a value; a longer one is asked again at the size the system names.
@@ -628,6 +632,13 @@ pub const HINT_CARD_LINK_GAP_PIXELS: i32 = 18;
 pub const HINT_CARD_CARET_GAP_PIXELS: i32 = 28;
 pub const RULE_EDITOR_CLASS: &str = "KeySwitchRuleEditor";
 pub const PAGE_CLASS: &str = "KeySwitchPage";
+/// The sidebar of the settings window as a window of its own: it exists only while Windows draws a material behind the
+/// window (`appearance.backdrop`); with the solid background the sidebar is painted on the frame.
+pub const SIDEBAR_CLASS: &str = "KeySwitchSidebar";
+/// The subclass of a combo box or number box that hands the mouse wheel to the page.
+pub const WHEEL_GUARD_SUBCLASS_ID: usize = 1;
+/// The tick of a checked check box.
+pub const CHECK_MARK_COLOR: u32 = 0x00ff_ffff;
 
 // ---------------------------------------------------------------------------- constants/settings_defaults.py (UI)
 
