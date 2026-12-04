@@ -966,12 +966,13 @@ mod win32 {
             Ok(opened)
         }
 
-        /// The buffer and the two positions go to the field's process and back as Windows marshals a message below
-        /// `WM_USER`. `EM_GETSEL` writes both positions whole, where its answer packs each into 16 bits.
+        /// `WM_GETTEXTLENGTH`: the field's length in UTF-16 units, asked before its text is read.
         fn field_text_length(&self, window: i64) -> Option<usize> {
             field_answer(window, WM_GETTEXTLENGTH, 0, 0, FIELD_TEXT_TIMEOUT_MS)
         }
 
+        /// The buffer and the two positions go to the field's process and back as Windows marshals a message below
+        /// `WM_USER`. `EM_GETSEL` writes both positions whole, where its answer packs each into 16 bits.
         fn field_text(&self, window: i64) -> Option<FieldText> {
             let length = self.field_text_length(window)?;
             let mut buffer = vec![0u16; length + 1];
