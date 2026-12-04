@@ -106,6 +106,19 @@ pub const TEXT_EXPANSION_PASTE_SETTLE_SECONDS: f64 = 0.5;
 /// go one to a call (`typing_pace`): its Backspaces, its characters and the keys typed again after it. At the longest
 /// pause (`REMOTE_KEY_INTERVAL_MAX_MS`) that is 8 s, within the bounds of a hold (`ENGINE_HOLD_MAX_MS`).
 pub const TEXT_EXPANSION_REMOTE_MAX_KEYS: usize = 160;
+/// How long the field of an abbreviation that handles keys late (`SLOW_INPUT_FIELD_CLASSES`) has to show it erased, on
+/// top of `SLOW_FIELD_ERASE_WAIT_PER_KEY_SECONDS` for each Backspace. Notepad of Windows 11 with its spell check on
+/// handles a key sent right after the user's typing 35–40 ms late (a virtual machine, 04.12.2026); at the longest
+/// abbreviation (`SNIPPET_TRIGGER_MAX_CHARACTERS`, 64) with its boundary the wait stays under 5 s, within the bounds of a
+/// hold (`ENGINE_HOLD_MAX_MS`).
+pub const SLOW_FIELD_ERASE_WAIT_SECONDS: f64 = 0.5;
+pub const SLOW_FIELD_ERASE_WAIT_PER_KEY_SECONDS: f64 = 0.06;
+/// Step at which the length of such a field's text is read again while it does not show the abbreviation erased.
+pub const SLOW_FIELD_POLL_SECONDS: f64 = 0.02;
+/// How long the length of a field's text (`WM_GETTEXTLENGTH`) is waited for; a field busy longer is read again.
+pub const FIELD_TEXT_LENGTH_TIMEOUT_MS: u32 = 100;
+/// How long a field has to take the text sent to it as a message (`WM_PASTE`, `EM_REPLACESEL`).
+pub const FIELD_MESSAGE_TIMEOUT_MS: u32 = 1000;
 
 // -------------------------------------------------------------------------------------------------- constants/text.py
 
@@ -271,7 +284,8 @@ pub const UIA_EDIT_CONTROL_TYPE_ID: i32 = 50004;
 pub const CONSOLE_WINDOW_CLASSES: [&str; 2] = ["ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS"];
 /// The field of Notepad of Windows 11. Its text service takes keys sent in one burst asynchronously and loses some when
 /// they replace a selection: `привет мир` typed over one came out as `привет `, and pasted it was whole. A selection
-/// hotkey pastes its result there (`WindowsBackend::pasted_selection`).
+/// hotkey pastes its result there (`WindowsBackend::pasted_selection`), and the text of an abbreviation goes there by the
+/// field's own messages (`WindowsBackend::paste_into_slow_field`).
 pub const SLOW_INPUT_FIELD_CLASSES: [&str; 1] = ["RichEditD2DPT"];
 /// The programs whose window sends the keys typed into it on to another computer: remote control (TeamViewer, AnyDesk,
 /// RustDesk, Parsec, the VNC viewers of RealVNC, TigerVNC, UltraVNC and TightVNC), Remote Desktop (`mstsc`, and `msrdc`
@@ -361,6 +375,14 @@ pub const WM_APP: u32 = 0x8000;
 /// test sends it as the shell does.
 pub const WM_TRAY: u32 = WM_APP + 2;
 pub const WM_INPUTLANGCHANGEREQUEST: u32 = 0x0050;
+/// The messages that read the length of a field's text and put text into it (winuser.h): numbers below `WM_USER`, which
+/// Windows marshals to the window of another process ("The system only does marshalling for system messages (those in
+/// the range 0 to (WM_USER-1))", `SendMessage` on Microsoft Learn).
+pub const WM_GETTEXTLENGTH: u32 = 0x000E;
+pub const WM_PASTE: u32 = 0x0302;
+pub const EM_REPLACESEL: u32 = 0x00C2;
+/// `SendMessageTimeout` returns at once for a window that does not answer at all (winuser.h).
+pub const SMTO_ABORTIFHUNG: u32 = 0x0002;
 pub const PM_NOREMOVE: u32 = 0x0000;
 // Mouse messages; a button press invalidates the caret position. Observed only, never suppressed (see
 // run_keyboard_hook's mouse_callback).

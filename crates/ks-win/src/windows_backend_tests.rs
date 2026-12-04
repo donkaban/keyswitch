@@ -139,6 +139,11 @@ struct FakeState {
     window_requests: Vec<(i64, i64)>,
     window_request_posted: bool,
     window_takes_switch: bool,
+    /// What the field answers for the length of its text, one reading at a time; none left is no answer.
+    text_lengths: VecDeque<Option<usize>>,
+    /// The messages sent to a field, with the field, and whether it takes the next ones (it does once none are left).
+    field_messages: Vec<(i64, FieldMessage)>,
+    field_answers: VecDeque<bool>,
 }
 
 struct FakeWindowsAPI {
@@ -208,6 +213,9 @@ impl FakeWindowsAPI {
                 window_requests: Vec::new(),
                 window_request_posted: false,
                 window_takes_switch: false,
+                text_lengths: VecDeque::new(),
+                field_messages: Vec::new(),
+                field_answers: VecDeque::new(),
             }),
             stop_event: Condvar::new(),
             clipboard,
@@ -473,6 +481,16 @@ impl WindowsSelectionAPI for FakeWindowsAPI {
             return Ok(true);
         }
         Ok(state.restores.remove(0))
+    }
+
+    fn text_length(&self, _window: i64) -> Option<usize> {
+        self.state().text_lengths.pop_front().flatten()
+    }
+
+    fn send_field_message(&self, window: i64, message: &FieldMessage) -> bool {
+        let mut state = self.state();
+        state.field_messages.push((window, message.clone()));
+        state.field_answers.pop_front().unwrap_or(true)
     }
 }
 
@@ -4732,14 +4750,8 @@ fn a_line_the_layout_types_goes_as_its_characters_in_one_call() {
 
 #[test]
 fn lines_the_clipboard_and_characters_off_the_keyboard_are_pasted_and_the_clipboard_given_back() {
-    for (text, paste, class, pasted) in [
-        ("a\nb", false, "Notepad", "a\r\nb"),
-        ("ab", true, "Notepad", "ab"),
-        ("a→", false, "Notepad", "a→"),
-        ("ab", false, "RichEditD2DPT", "ab"),
-    ] {
+    for (text, paste, pasted) in [("a\nb", false, "a\r\nb"), ("ab", true, "ab"), ("a→", false, "a→")] {
         let api = typing_api("ab");
-        api.state().window_classes.insert(WINDOWS_FAKE_HWND, class.to_owned());
         let clock = FakeClock::stepping(0.0);
         let subject = backend_with(&api, clock.clone(), script(|_| {}));
         assert_eq!(subject.inject_text_expansion(expansion(2, text, Some(&space()), &[], paste)), Ok(0), "{text}");
@@ -4754,19 +4766,125 @@ fn lines_the_clipboard_and_characters_off_the_keyboard_are_pasted_and_the_clipbo
 }
 
 #[test]
-fn a_shift_still_held_is_let_go_around_the_paste_and_a_sign_after_it_in_a_slow_field_is_its_character() {
+fn a_shift_still_held_is_let_go_around_the_paste() {
     let api = typing_api("ab");
-    api.state().window_classes.insert(WINDOWS_FAKE_HWND, "RichEditD2DPT".to_owned());
     let subject = backend(&api);
     assert!(!subject.handle_native(native(true, VK_LSHIFT, SCAN_CODE_LEFT_SHIFT, false, 1)));
     let bang = KeyEvent { state: SHIFT_MASK, ..key_with(SCAN_CODE_ONE, "!", ["!", "!"], 0) };
-    assert_eq!(subject.inject_text_expansion(expansion(2, "ab", Some(&bang), &[], false)), Ok(0));
+    assert_eq!(subject.inject_text_expansion(expansion(2, "ab", Some(&bang), &[], true)), Ok(0));
     let mut expected = backspaces(3);
     expected.push(NativeInput::scan(false, SCAN_CODE_LEFT_SHIFT));
     expected.extend(paste_keys());
     expected.push(NativeInput::scan(true, SCAN_CODE_LEFT_SHIFT));
-    expected.extend(characters("!"));
+    expected.extend([NativeInput::scan(true, SCAN_CODE_ONE), NativeInput::scan(false, SCAN_CODE_ONE)]);
     assert_eq!(api.sent(), [expected]);
+}
+
+/// A Windows whose field in front handles keys late (`SLOW_INPUT_FIELD_CLASSES`), the length of its text `lengths` at
+/// each reading (None: no answer).
+fn slow_field(lengths: &[Option<usize>]) -> (Arc<FakeWindowsAPI>, Arc<FakeClock>, WindowsBackend) {
+    let api = typing_api("ab");
+    api.state().window_classes.insert(WINDOWS_FAKE_HWND, "RichEditD2DPT".to_owned());
+    api.state().text_lengths = lengths.iter().copied().collect();
+    let clock = FakeClock::stepping(0.0);
+    let subject = backend_with(&api, clock.clone(), script(|_| {}));
+    (api, clock, subject)
+}
+
+fn polls(clock: &FakeClock) -> usize {
+    clock.sleeps.lock().unwrap().iter().filter(|&&slept| slept.to_bits() == SLOW_FIELD_POLL_SECONDS.to_bits()).count()
+}
+
+fn settled(clock: &FakeClock) -> bool {
+    clock.sleeps.lock().unwrap().iter().any(|&slept| slept.to_bits() == TEXT_EXPANSION_PASTE_SETTLE_SECONDS.to_bits())
+}
+
+#[test]
+fn a_slow_field_gets_the_text_by_its_own_messages_once_it_shows_the_abbreviation_erased() {
+    // The first reading comes before the field handled the boundary, one is not answered, one shows half the erase.
+    let (api, clock, subject) = slow_field(&[Some(7), Some(8), None, Some(6), Some(3)]);
+    let late = [key_with(LATE_KEY_SCAN_CODE, "s", ["s", "ы"], 0)];
+    assert_eq!(subject.inject_text_expansion(expansion(3, "a\nb", Some(&space()), &late, false)), Ok(0));
+    // Only the Backspaces go as keys; the text, the boundary and the key after it go to the field as messages.
+    assert_eq!(api.sent(), [backspaces(5)]);
+    assert_eq!(
+        api.state().field_messages,
+        [(WINDOWS_FAKE_HWND, FieldMessage::Paste), (WINDOWS_FAKE_HWND, FieldMessage::Replace(" s".to_owned()))]
+    );
+    assert_eq!(polls(&clock), 3);
+    // The field read the clipboard by the time it answered: it comes back at once.
+    assert_eq!(api.state().written, [clipboard_holding("a\r\nb"), saved_clipboard()]);
+    assert!(!settled(&clock));
+
+    // Nothing after the abbreviation: the paste alone.
+    let (api, _clock, subject) = slow_field(&[Some(4), Some(2)]);
+    assert_eq!(subject.inject_text_expansion(expansion(2, "ab", None, &[], false)), Ok(0));
+    assert_eq!(api.sent(), [backspaces(2)]);
+    assert_eq!(api.state().field_messages, [(WINDOWS_FAKE_HWND, FieldMessage::Paste)]);
+}
+
+#[test]
+fn a_slow_field_that_does_not_answer_or_show_the_erase_gets_no_text() {
+    // A key after the abbreviation with no character to send: nothing is touched.
+    let (api, _clock, subject) = slow_field(&[Some(5)]);
+    let blank = KeyEvent { characters: Vec::new(), ..space() };
+    assert_eq!(
+        subject.inject_text_expansion(expansion(2, "ab", Some(&blank), &[], false)),
+        not_put_in("Поле берёт клавиши с опозданием, а у клавиши после сокращения нет символа")
+    );
+    assert!(api.sent().is_empty() && api.state().written.is_empty());
+
+    // No answer for the length: nothing is erased, and the clipboard comes back at once.
+    let (api, clock, subject) = slow_field(&[]);
+    assert_eq!(subject.inject_text_expansion(expansion(2, "ab", Some(&space()), &[], false)), not_put_in("Поле не ответило, сколько в нём текста"));
+    assert!(api.sent().is_empty());
+    assert_eq!(api.state().written, [clipboard_holding("ab"), saved_clipboard()]);
+    assert!(!settled(&clock));
+
+    // The erase not shown in time: the boundary is typed again after the Backspaces, and no text goes in.
+    let (api, clock, subject) = slow_field(&[Some(8), Some(8)]);
+    assert_eq!(
+        subject.inject_text_expansion(expansion(2, "ab", Some(&space()), &[], false)),
+        Err(failed("Поле не показало сокращение стёртым, текст не вставлен"))
+    );
+    assert_eq!(api.sent(), [backspaces(3), space_keys().to_vec()]);
+    assert!(api.state().field_messages.is_empty());
+    let waited = polls(&clock).to::<f64>() * SLOW_FIELD_POLL_SECONDS;
+    assert!(waited >= SLOW_FIELD_ERASE_WAIT_SECONDS + 3.0 * SLOW_FIELD_ERASE_WAIT_PER_KEY_SECONDS - SLOW_FIELD_POLL_SECONDS, "{waited}");
+    assert!(!settled(&clock), "nothing was pasted");
+
+    // Backspaces the system refuses.
+    let (api, _clock, subject) = slow_field(&[Some(8)]);
+    api.state().send_error = true;
+    assert_eq!(subject.inject_text_expansion(expansion(2, "ab", Some(&space()), &[], false)), Err(failed("send refused")));
+    assert!(api.state().field_messages.is_empty());
+
+    // A field that does not take the paste may still paste later, and the clipboard waits for it; one that took it and
+    // not the boundary after it has read the clipboard.
+    for (answers, message, waits) in [
+        (vec![false], "Поле не приняло текст сокращения", true),
+        (vec![true, false], "Поле не приняло символы после сокращения", false),
+    ] {
+        let (api, clock, subject) = slow_field(&[Some(5), Some(2)]);
+        api.state().field_answers = answers.into();
+        assert_eq!(subject.inject_text_expansion(expansion(2, "ab", Some(&space()), &[], false)), Err(failed(message)));
+        assert_eq!(settled(&clock), waits, "{message}");
+        assert_eq!(api.state().written, [clipboard_holding("ab"), saved_clipboard()], "{message}");
+    }
+}
+
+#[test]
+fn a_click_while_a_slow_field_erases_the_abbreviation_leaves_the_text_out() {
+    let (api, clock, subject) = slow_field(&[Some(5), Some(5), Some(2)]);
+    subject.hold_input();
+    let clicked = Arc::clone(&api);
+    *clock.on_sleep.lock().unwrap() = Some(Arc::new(move || clicked.state().foreground = WINDOWS_FAKE_HWND + 5));
+    assert_eq!(
+        subject.inject_text_expansion(expansion(2, "ab", Some(&space()), &[], false)),
+        Err(failed("Место ввода изменилось во время замены; набрана только её часть"))
+    );
+    assert_eq!(api.sent(), [backspaces(3)]);
+    assert!(api.state().field_messages.is_empty());
 }
 
 #[test]

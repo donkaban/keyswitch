@@ -228,7 +228,8 @@ mod win32 {
         BringWindowToTop, CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GUITHREADINFO, GetAncestor,
         GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowLongW,
         GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PeekMessageW, PostMessageW, PostThreadMessageW,
-        SetForegroundWindow, SetWindowLongW, SetWindowPos, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+        SendMessageTimeoutW, SetForegroundWindow, SetWindowLongW, SetWindowPos, SetWindowsHookExW, TranslateMessage,
+        UnhookWindowsHookEx,
     };
 
     use super::{InputTimes, clipboard_bytes_to_text, keyboard_fields, keyboard_state, native_key_event};
@@ -240,10 +241,12 @@ mod win32 {
         SWP_NOSIZE, SWP_NOZORDER, THREAD_PRIORITY_ABOVE_NORMAL, TO_UNICODE_KEEP_KEYBOARD_STATE_FLAG,
         TRANSLATED_TEXT_BUFFER_CHARACTERS, UTF16_CODE_UNIT_BYTES, VIRTUAL_KEY_BYTE_MASK, VK_CAPITAL, VK_KEY_SCAN_NOT_FOUND,
         VK_KEY_SCAN_SHIFT_STATE_OFFSET, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_CLASS_NAME_MAX_CHARACTERS, WM_INPUTLANGCHANGEREQUEST, WM_QUIT, WM_USER,
+        EM_REPLACESEL, FIELD_MESSAGE_TIMEOUT_MS, FIELD_TEXT_LENGTH_TIMEOUT_MS, SMTO_ABORTIFHUNG, WM_GETTEXTLENGTH, WM_PASTE,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
     use crate::windows_backend::{
-        ClipboardContents, HookListener, HookReady, NativeInput, NativeKeyEvent, WindowsAPI, WindowsBackendError, WindowsSelectionAPI,
+        ClipboardContents, FieldMessage, HookListener, HookReady, NativeInput, NativeKeyEvent, WindowsAPI, WindowsBackendError,
+        WindowsSelectionAPI,
     };
     use crate::windows_system::{ntpath_basename, ntpath_splitext};
 
@@ -950,6 +953,34 @@ mod win32 {
             // SAFETY: `window` belongs to this thread and is destroyed once.
             unsafe { DestroyWindow(window) };
             Ok(opened)
+        }
+
+        fn text_length(&self, window: i64) -> Option<usize> {
+            let mut length = 0usize;
+            // SAFETY: WM_GETTEXTLENGTH takes no pointer; `length` lives through the call. A stale handle fails it.
+            let answered = unsafe {
+                SendMessageTimeoutW(to_hwnd(window), WM_GETTEXTLENGTH, 0, 0, SMTO_ABORTIFHUNG, FIELD_TEXT_LENGTH_TIMEOUT_MS, &raw mut length)
+            };
+            (answered != 0).then_some(length)
+        }
+
+        /// The text of `EM_REPLACESEL` goes to the field's process as Windows marshals a message below `WM_USER`.
+        fn send_field_message(&self, window: i64, message: &FieldMessage) -> bool {
+            let mut result = 0usize;
+            let text = match message {
+                FieldMessage::Paste => Vec::new(),
+                FieldMessage::Replace(text) => wide(text),
+            };
+            let (number, wparam, lparam) = match message {
+                FieldMessage::Paste => (WM_PASTE, 0, 0),
+                // TRUE: the replacement can be undone.
+                FieldMessage::Replace(_) => (EM_REPLACESEL, 1, text.as_ptr().to::<LPARAM>()),
+            };
+            // SAFETY: `text` is NUL-terminated and lives through the call, as does `result`; a stale handle fails it.
+            let answered = unsafe {
+                SendMessageTimeoutW(to_hwnd(window), number, wparam, lparam, SMTO_ABORTIFHUNG, FIELD_MESSAGE_TIMEOUT_MS, &raw mut result)
+            };
+            answered != 0
         }
     }
 
