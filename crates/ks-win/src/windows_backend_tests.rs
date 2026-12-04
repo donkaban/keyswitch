@@ -134,6 +134,11 @@ struct FakeState {
     control: Option<i64>,
     /// What `key_for_character` answers, by character and layout: the virtual key, the scan code and the shift state.
     keys_by_character: HashMap<(char, i64), (u32, u32, u32)>,
+    /// The layouts asked of the window in front after its control, with the window named: posted when the control is
+    /// another window of its thread (`window_request_posted`), and taken when the window takes it (`window_takes_switch`).
+    window_requests: Vec<(i64, i64)>,
+    window_request_posted: bool,
+    window_takes_switch: bool,
 }
 
 struct FakeWindowsAPI {
@@ -200,6 +205,9 @@ impl FakeWindowsAPI {
                 no_control: false,
                 control: None,
                 keys_by_character: HashMap::new(),
+                window_requests: Vec::new(),
+                window_request_posted: false,
+                window_takes_switch: false,
             }),
             stop_event: Condvar::new(),
             clipboard,
@@ -262,6 +270,15 @@ impl WindowsAPI for FakeWindowsAPI {
             state.current_layout = layout;
         }
         state.accept_switch
+    }
+
+    fn request_window_layout(&self, layout: i64, window: i64) -> bool {
+        let mut state = self.state();
+        state.window_requests.push((layout, window));
+        if state.window_request_posted && state.window_takes_switch {
+            state.current_layout = layout;
+        }
+        state.window_request_posted
     }
 
     fn translate_key(&self, virtual_key: u32, _scan_code: u32, modifiers: u32, layout: i64) -> String {
@@ -1469,6 +1486,50 @@ fn a_switch_timeout_and_an_already_selected_group() {
         }
     );
     assert_eq!(unconfirmed_message(""), "Приложение не подтвердило смену раскладки");
+    // The window was asked too, once, though the wait went on.
+    assert_eq!(api.state().window_requests, [(RUSSIAN_HKL, WINDOWS_FAKE_HWND)]);
+}
+
+#[test]
+fn a_control_that_drops_the_layout_leaves_it_to_its_window() {
+    let api = FakeWindowsAPI::plain();
+    let clock = FakeClock::stepping(0.0);
+    let subject = backend_with(&api, clock.clone(), script(|_| {}));
+    // The focused control takes the request at once: its window is never asked.
+    assert!(subject.inner.switch_group_inner(1).unwrap());
+    assert!(api.state().window_requests.is_empty());
+
+    // The dialog drops what its field was asked for, and takes it itself, asked once after its field had the time.
+    {
+        let mut state = api.state();
+        state.apply_switch = false;
+        state.window_request_posted = true;
+        state.window_takes_switch = true;
+        let api = Arc::downgrade(&api);
+        state.on_request = Some(Arc::new(move |_layout| {
+            if let Some(api) = api.upgrade() {
+                api.state().foreground = WINDOWS_FAKE_HWND + 1;
+            }
+        }));
+    }
+    clock.readings.lock().unwrap().extend([0.0, 0.01, LAYOUT_SWITCH_WINDOW_FALLBACK_SECONDS, 0.09]);
+    assert!(subject.inner.switch_group_inner(0).unwrap());
+    // The window asked is the one in front when the field was asked, though another one is in front by now.
+    assert_eq!(api.state().window_requests, [(ENGLISH_HKL, WINDOWS_FAKE_HWND)]);
+    assert_eq!(api.requests(), [RUSSIAN_HKL, ENGLISH_HKL]);
+
+    // Asked and not taking it either: the switch stays unconfirmed, the window asked once.
+    {
+        let mut state = api.state();
+        state.window_requests.clear();
+        state.window_takes_switch = false;
+        state.on_request = None;
+        state.foreground = WINDOWS_FAKE_HWND;
+    }
+    clock.readings.lock().unwrap().extend([0.0, 0.1, 0.2, 0.3, 1.6]);
+    let error = subject.inner.switch_group_inner(1).unwrap_err();
+    assert!(matches!(error, BackendError::LayoutSwitchUnconfirmed { group: 1, .. }));
+    assert_eq!(api.state().window_requests, [(RUSSIAN_HKL, WINDOWS_FAKE_HWND)]);
 }
 
 // ----------------------------------------------------------------------------------- a layout chosen in the tray menu
