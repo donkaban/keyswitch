@@ -275,4 +275,11 @@ pub trait InputBackend: Send + Sync {
     fn system_takes_both_shifts(&self) -> bool {
         false
     }
+
+    /// Whether an early mid-word switch may run once its trigger key comes up even while other non-modifier letter keys
+    /// remain physically held (rollover typing). X11's XTest drops synthetic presses of held keys, so backends default
+    /// to waiting until every key is released.
+    fn allows_pressed_letters_during_early_switch(&self) -> bool {
+        false
+    }
 }

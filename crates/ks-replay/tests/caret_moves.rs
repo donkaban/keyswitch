@@ -26,10 +26,14 @@ enum Step {
     Pick(i32),
     /// One key that moves the caret, by its name; the field's caret is put back at the end of the line.
     Tap(&'static str),
+    /// One key that moves the caret with Shift held (selection).
+    ShiftTap(&'static str),
+    /// A mouse click (leaving the caret at the end of the line).
+    Click,
     /// The conversion hotkey.
     Pause,
 }
-use Step::{Enter, Idle, Keys, LeftThenEnd, Pause, Pick, Tap};
+use Step::{Click, Enter, Idle, Keys, LeftThenEnd, Pause, Pick, ShiftTap, Tap};
 
 fn press(session: &mut Session, english: char) {
     let key = KEYS.iter().find(|key| key.characters[0] == english).expect("a key of the US layout");
@@ -79,6 +83,22 @@ fn play(session: &mut Session, steps: &[Step]) {
             Tap(name) => {
                 session.tap_named(name);
                 session.backend.set_caret(session.backend.text().len());
+                session.idle(0.2);
+            }
+            ShiftTap(name) => {
+                let group = session.backend.group();
+                session.tap(KeyEvent {
+                    pressed: true,
+                    key_name: (*name).to_owned(),
+                    characters: vec![String::new(), String::new()],
+                    group,
+                    state: SHIFT_MASK,
+                    ..KeyEvent::default()
+                });
+                session.idle(0.2);
+            }
+            Click => {
+                session.tap_named("Pointer");
                 session.idle(0.2);
             }
             Pause => {
@@ -184,8 +204,9 @@ fn what_is_typed_right_after_a_caret_move_stays_as_typed() {
 #[test]
 fn every_caret_key_holds_the_word_after_it_and_the_rule_has_its_ways_out() {
     let mut bundle = Bundle::load(None);
-    for key in ["Left", "Right", "Up", "Down", "Home", "End", "Page_Up", "Page_Down"] {
+    for key in ["Left", "Up", "Down", "Home", "End", "Page_Up", "Page_Down"] {
         // `привет` typed in the English layout with no word after it: it is left alone.
+        // (`Right` at the end of `мы взяли redis ` has no characters left after the caret; checked below.)
         assert_eq!(shown(&mut bundle, &[Keys("vs dpzkb redis "), Tap(key), Keys("ghbdtn ")]), "мы взяли redis ghbdtn ", "{key}");
     }
     // Only the first word after the move is held: the second is decided as any word, and takes the first along.
@@ -248,5 +269,95 @@ fn the_wait_after_a_caret_move_is_the_context_models_to_settle() {
     // The log says why the letter waits.
     let logging = |session: &mut Session| session.core.settings.write(DIAGNOSTICS_TECHNICAL_LOGGING, true, false).expect("in memory");
     assert_eq!(shown_in(&mut bundle, logging, &all), "мы взяли redis и проверь ");
+    bundle.clean();
+}
+
+/// Pressing `Right` until no tracked characters remain after the caret lets the next word convert in an unreadable
+/// field, once a space separates it from the text before the caret (either already at the end before the move or typed
+/// after returning to the end). Stopping short of the end, going past it, attaching directly to a word without a space,
+/// erasing the trailing space, selecting with `Shift+Right`, or jumping with `Up` still holds the next word.
+#[test]
+fn moving_right_to_the_end_lets_the_next_word_convert() {
+    let mut bundle = Bundle::load(None);
+    // Left N times then Right N times returns to the trailing space at the end: the next word converts, and an early
+    // switch runs on it.
+    assert_eq!(
+        shown(&mut bundle, &[Keys("vs dpzkb redis "), Tap("Left"), Tap("Left"), Tap("Right"), Tap("Right"), Keys("ghbdtn ")]),
+        "мы взяли redis привет ",
+    );
+    assert_eq!(shown(&mut bundle, &[Keys("vs dpzkb redis "), Tap("Left"), Tap("Right"), Keys("ghbd")]), "мы взяли redis прив");
+    // Right past the counted end may go into text nobody counted (a shell takes its suggestion so): the next word is
+    // held, as after any move, until a space typed there opens a fresh one.
+    assert_eq!(shown(&mut bundle, &[Keys("vs dpzkb redis "), Tap("Right"), Keys("ghbdtn ")]), "мы взяли redis ghbdtn ");
+    assert_eq!(
+        shown(&mut bundle, &[Keys("vs dpzkb redis "), Tap("Left"), Tap("Left"), Tap("Right"), Tap("Right"), Tap("Right"), Keys("ghbdtn ")]),
+        "мы взяли redis ghbdtn ",
+    );
+    assert_eq!(shown(&mut bundle, &[Keys("vs dpzkb redis "), Tap("Right"), Keys(" ghbdtn ")]), "мы взяли redis  привет ");
+    // Held Enter converts the single word typed after returning to the end.
+    let mut session = bundle.session("remote desktop", RUSSIAN, Vec::new());
+    session.core.settings.write(DETECTION_CONTEXT_READ_FIELD, false, false).expect("in memory");
+    play(&mut session, &[Keys("vs dpzkb redis "), Tap("Left"), Tap("Right"), Keys("ghbdtn")]);
+    let enter = KeyEvent {
+        pressed: true,
+        deferred: true,
+        key_name: "Return".to_owned(),
+        characters: vec![String::new(), String::new()],
+        group: session.backend.group(),
+        ..KeyEvent::default()
+    };
+    session.backend.watch_enter(enter.clone());
+    session.handle(enter.clone());
+    session.idle(0.2);
+    session.handle(KeyEvent { pressed: false, deferred: false, ..enter });
+    assert_eq!(session.backend.stop_watching_enter().as_deref(), Some("мы взяли redis привет"));
+    bundle.give_back(session);
+
+    // Stopping short of the end (1 character still left after the caret) keeps the word held.
+    assert_eq!(
+        shown(&mut bundle, &[Keys("vs dpzkb redis "), Tap("Left"), Tap("Left"), Tap("Right"), Keys("ghbdtn ")]),
+        "мы взяли redis ghbdtn ",
+    );
+    // Without a trailing space, returning to the end and typing a space first converts the next word; typing straight
+    // onto the previous word holds it.
+    assert_eq!(
+        shown(&mut bundle, &[Keys("vs dpzkb redis"), Tap("Left"), Keys("x"), Tap("BackSpace"), Tap("Right"), Tap("Right"), Keys(" ghbdtn ")]),
+        "мы взяли redis привет ",
+    );
+    assert_eq!(
+        shown(&mut bundle, &[Keys("vs dpzkb redis"), Tap("Left"), Tap("Right"), Keys("ghbdtn ")]),
+        "мы взяли redisghbdtn ",
+    );
+    // BackSpace at the end drops knowledge of the trailing space until a new space is typed.
+    assert_eq!(
+        shown(&mut bundle, &[Keys("vs dpzkb redis "), Tap("BackSpace"), Tap("Right"), Keys("ghbdtn ")]),
+        "мы взяли redisghbdtn ",
+    );
+    assert_eq!(
+        shown(&mut bundle, &[Keys("vs dpzkb redis "), Tap("BackSpace"), Tap("Right"), Keys(" ghbdtn ")]),
+        "мы взяли redis привет ",
+    );
+    // Delete erasing the trailing space drops `end_is_space`; Delete erasing an earlier char keeps it.
+    assert_eq!(
+        shown(&mut bundle, &[Keys("vs dpzkb redis "), Tap("Left"), Tap("Delete"), Tap("Right"), Keys("ghbdtn ")]),
+        "мы взяли redis ghbdtn ",
+    );
+    assert_eq!(
+        shown(&mut bundle, &[Keys("vs dpzkb redis "), Tap("Left"), Tap("Delete"), Tap("Right"), Keys(" ghbdtn ")]),
+        "мы взяли redis  привет ",
+    );
+    assert_eq!(
+        shown(&mut bundle, &[Keys("vs dpzkb redis "), Tap("Left"), Tap("Left"), Tap("Delete"), Tap("Right"), Keys("ghbdtn ")]),
+        "мы взяли redis привет ",
+    );
+    // Shift+Right (selection) and an untracked jump (`Up`) forget the right-hand count, holding the word after `Right`.
+    assert_eq!(shown(&mut bundle, &[Keys("vs dpzkb redis "), ShiftTap("Right"), Keys("ghbdtn ")]), "мы взяли redis ghbdtn ");
+    assert_eq!(
+        shown(&mut bundle, &[Keys("vs dpzkb redis "), Tap("Up"), Tap("Left"), Tap("Delete"), Tap("Right"), Keys("ghbdtn ")]),
+        "мы взяли redis ghbdtn ",
+    );
+    // After a click, Right alone holds a word typed with no space, while a space at the end opens a fresh word.
+    assert_eq!(shown(&mut bundle, &[Keys("vs dpzkb redis "), Click, Tap("Right"), Keys("ghbdtn ")]), "мы взяли redis ghbdtn ");
+    assert_eq!(shown(&mut bundle, &[Keys("vs dpzkb redis "), Click, Tap("Right"), Keys(" ghbdtn ")]), "мы взяли redis  привет ");
     bundle.clean();
 }

@@ -162,7 +162,13 @@ impl EngineCore {
             return false;
         }
         let now = self.monotonic();
-        let deadline = if let Some(waited) = waiting.filter(|waited| Arc::ptr_eq(&waited.plan, plan)) {
+        let same_early = |waited: &FieldWait| {
+            matches!(waited.plan.mode, "early")
+                && matches!(plan.mode, "early")
+                && waited.plan.strokes.first().zip(plan.strokes.first()).is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+        };
+        let matched = waiting.filter(|waited| Arc::ptr_eq(&waited.plan, plan) || same_early(waited));
+        let deadline = if let Some(waited) = matched {
             waited.deadline
         } else {
             let catch_up = self.field_catch_up_seconds();
@@ -180,7 +186,7 @@ impl EngineCore {
             return false;
         }
         // A wait that goes on keeps the count it began with: the keys typed since are counted from its first moment.
-        let (presses, rolled) = match waiting.filter(|waited| Arc::ptr_eq(&waited.plan, plan)) {
+        let (presses, rolled) = match matched.filter(|waited| Arc::ptr_eq(&waited.plan, plan)) {
             Some(waited) => (waited.presses, waited.rolled),
             None => (self.presses_handled, self.rolled_after(plan)),
         };
@@ -215,7 +221,9 @@ impl EngineCore {
         let Some(waiting) = self.field_wait.clone() else {
             return Ok(());
         };
-        if !self.pressed.is_empty() || !self.modifier_keycodes.is_empty() {
+        let early_wait = matches!(waiting.plan.mode, "early");
+        let letters_allowed = early_wait && self.backend.allows_pressed_letters_during_early_switch();
+        if !self.modifier_keycodes.is_empty() || (!self.pressed.is_empty() && !letters_allowed) {
             return Ok(());
         }
         let given_up = if self.pending.is_some() {
@@ -237,8 +245,26 @@ impl EngineCore {
             }
             return Ok(());
         }
+        let plan = if early_wait {
+            let Some(refreshed) = self.refresh_early_plan(&waiting.plan)? else {
+                self.field_wait = None;
+                technical_event!(
+                    self.shared, "early_switch_dropped",
+                    "reason": "word_changed_during_field_wait",
+                    "current_word_length": self.strokes.len(),
+                );
+                // An Enter that ended the word while the switch waited was left to this wait: it goes on now.
+                if let Some(action) = self.deferred_action.clone() {
+                    self.maybe_execute_pending(&action)?;
+                }
+                return Ok(());
+            };
+            refreshed
+        } else {
+            waiting.plan
+        };
         let action_waits = self.deferred_action.is_some();
-        let made = self.execute_correction(waiting.plan, waiting.learning_prompt);
+        let made = self.execute_correction(plan, waiting.learning_prompt);
         if action_waits && self.field_wait.is_none() {
             // The Enter that waited with this correction (maybe_execute_pending) follows it now. One whose correction
             // was refused with nothing typed has gone on already (action_goes_on); one still here is answered as an Enter
@@ -401,7 +427,9 @@ impl EngineCore {
         if i64::from(event.keycode) == self.pending_trigger_keycode && !event.pressed {
             self.pending_trigger_keycode = -1;
         }
-        if self.pending_trigger_keycode != -1 || !self.modifier_keycodes.is_empty() || !self.pressed.is_empty() {
+        let early_rollover = self.pending.as_ref().is_some_and(|plan| matches!(plan.mode, "early"))
+            && self.backend.allows_pressed_letters_during_early_switch();
+        if self.pending_trigger_keycode != -1 || !self.modifier_keycodes.is_empty() || (!self.pressed.is_empty() && !early_rollover) {
             return Ok(());
         }
         let mut plan = self.pending.take().expect("checked above");
@@ -516,8 +544,11 @@ impl EngineCore {
             let refusal = Self::field_refusal(&plan, field.as_ref(), &suffix, &ahead);
             let early = plan.mode == "early";
             if refusal == "other_text" && early && field.as_ref().is_some_and(|field| Self::typed_in_field(field, &plan.original, &ahead).is_some()) {
-                // The field has not taken the last letters in yet (typed_in_field). The word is
-                // still the one typed: it stays tracked for a later letter or its boundary.
+                // Wait briefly for slow browsers/Electron editors to expose the just-typed prefix instead of dropping
+                // the early switch and forcing the user to wait for a pause or word boundary.
+                if field.as_ref().is_some_and(|field| self.waits_for_field(&requested, learning_prompt.as_ref(), field, waiting.as_ref())) {
+                    return false;
+                }
                 technical_event!(self.shared, "early_switch_dropped", "reason": "field_behind", "current_word_length": self.strokes.len());
                 return false;
             }

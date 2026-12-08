@@ -4492,6 +4492,16 @@ fn pauses(clock: &FakeClock, pause: f64) -> usize {
 }
 
 #[test]
+fn an_early_switch_runs_with_letters_held_except_where_the_keys_go_one_by_one() {
+    // Notepad: keys overlap in fast typing, and the switch need not wait for them all to come up.
+    assert!(backend(&FakeWindowsAPI::plain()).allows_pressed_letters_during_early_switch());
+    // TeamViewer: the keys go on to the other computer one by one, and the switch waits for them as before.
+    assert!(!remote_backend(None).2.allows_pressed_letters_during_early_switch());
+    // The pause there set to none: the keys go in one burst, as in any other window.
+    assert!(remote_backend(Some(0)).2.allows_pressed_letters_during_early_switch());
+}
+
+#[test]
 fn the_programs_that_send_the_keys_on_to_another_computer_are_known_by_their_process_name() {
     for application in ["TeamViewer", "TEAMVIEWER_Desktop", "AnyDesk", "rustdesk", "parsecd", "vncviewer", "tvnviewer", "mstsc", "msrdc", "vmconnect", "VirtualBoxVM", "vmware", "vmplayer"] {
         assert!(remote_input_application(application), "{application}");

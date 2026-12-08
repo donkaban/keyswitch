@@ -862,6 +862,10 @@ impl InputBackend for WindowsBackend {
     fn keep_window_inactive(&self, window: i64) -> bool {
         self.inner.api.keep_window_inactive(window)
     }
+
+    fn allows_pressed_letters_during_early_switch(&self) -> bool {
+        self.inner.typing_pace().is_none()
+    }
 }
 
 impl Inner {

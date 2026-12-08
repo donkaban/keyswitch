@@ -50,7 +50,10 @@ impl EngineCore {
         if !self.flag("detection.early_switch", true) || !self.flag("enabled", true) || self.caret_unknown() {
             return Ok(());
         }
-        if self.early_switch_origin.is_some() || self.pending.is_some() {
+        if self.early_switch_origin.is_some()
+            || self.pending.is_some()
+            || self.field_wait.as_ref().is_some_and(|wait| matches!(wait.plan.mode, "early"))
+        {
             return Ok(());
         }
         let policy = self.early_switch_policy();

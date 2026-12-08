@@ -157,6 +157,13 @@ pub struct EngineCore {
     pub insertion: Option<InsertionPoint>,
     pub last_committed_stale: bool,
     pub caret_moved: bool,
+    /// Characters tracked to the right of the caret across unmodified `Left`, `Right` and `Delete` moves; `None` once
+    /// an untracked jump (`Up`, `Down`, `Home`, `End`, `Page_Up`, `Page_Down`, shifted navigation, shortcut, lost or
+    /// foreign input) hides what follows the caret.
+    pub caret_right: Option<usize>,
+    /// Whether the end of the tracked text (`caret_right == Some(0)`) is known to be whitespace or the start of a new
+    /// line/field after Enter/Tab, so moving `Right` back to `Some(0)` opens a fresh word instead of joining onto text.
+    pub end_is_space: bool,
     pub early_switch_origin: Option<i64>,
     pub early_switch_at: Option<f64>,
     /// The text around the word being typed, as the field showed it at the first check of an early switch that found the
@@ -364,6 +371,8 @@ impl EngineCore {
             insertion: None,
             last_committed_stale: false,
             caret_moved: false,
+            caret_right: Some(0),
+            end_is_space: false,
             early_switch_origin: None,
             early_switch_at: None,
             early_field: None,

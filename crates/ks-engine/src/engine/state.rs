@@ -25,6 +25,8 @@ impl EngineCore {
                     // (F5) or a caret move before the Enter kept the first word of the next line as typed.
                     self.untracked_token = false;
                     self.caret_moved = false;
+                    self.caret_right = Some(0);
+                    self.end_is_space = true;
                 } else {
                     self.shared.update(Update { last_action: Some("Enter/Tab не передан · проверьте текст и нажмите ещё раз".to_owned()), ..Update::default() });
                 }
@@ -314,6 +316,8 @@ impl EngineCore {
         self.convert_press_at = 0.0;
         let dropped = self.strokes.len();
         self.clear_word(None, "focus_changed");
+        self.caret_right = Some(0);
+        self.end_is_space = false;
         self.untracked_token = false;
         self.contexts.clear();
         self.context_policy.stream.clear();
