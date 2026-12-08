@@ -453,6 +453,12 @@ fn character_inputs(character: &str) -> Option<Vec<NativeInput>> {
     Some([true, false].map(|pressed| NativeInput { scan_code: u32::from(unit), unicode: true, ..NativeInput::new(pressed) }).to_vec())
 }
 
+/// The character a `VK_PACKET` key carries in its scan code (`KEYEVENTF_UNICODE`), or nothing for a half of a surrogate
+/// pair, which is no character alone, and for one that types nothing to see (a control character).
+fn packet_character(scan_code: u32) -> String {
+    char::from_u32(scan_code).map(String::from).filter(|character| pystr::isprintable(character)).unwrap_or_default()
+}
+
 /// The events that type `text` as its characters (`KEYEVENTF_UNICODE`), a key a character: both halves of a surrogate
 /// pair go together.
 fn unicode_inputs(text: &str) -> Vec<Vec<NativeInput>> {
@@ -1735,10 +1741,16 @@ impl Inner {
         let Ok((english, russian)) = self.layouts() else {
             return false;
         };
-        let characters = vec![
-            self.translated(native.virtual_key, native.scan_code, state, english),
-            self.translated(native.virtual_key, native.scan_code, state, russian),
-        ];
+        let characters = if native.virtual_key == VK_PACKET {
+            // A packet carries its character in the scan code, the same in every layout: no layout reads it.
+            let character = packet_character(native.scan_code);
+            vec![character.clone(), character]
+        } else {
+            vec![
+                self.translated(native.virtual_key, native.scan_code, state, english),
+                self.translated(native.virtual_key, native.scan_code, state, russian),
+            ]
+        };
         // The layouts were read just above and stay: an unknown layout is the group of none.
         let group = self.group_in_front(foreground).unwrap_or(-1);
         let character = usize::try_from(group).ok().and_then(|index| characters.get(index)).cloned().unwrap_or_default();
@@ -2437,6 +2449,14 @@ impl Inner {
     /// A small letter typed under the held Shift has that very key let go for it and pressed again after it.
     fn stroke_inputs(&self, stroke: &KeyEvent, synthetic: bool, group: Option<i32>, held: Option<u32>) -> Vec<NativeInput> {
         let marks = |input: NativeInput| NativeInput { synthetic, replayed: !synthetic, ..input };
+        if stroke.key_name == UNICODE_PACKET_KEY_NAME
+            && let Some(inputs) = character_inputs(&stroke.character)
+        {
+            // A character another program typed (a sign a macro gives a key in every layout) goes again as that character:
+            // by its scan code, which is the character, it was a key of another place on the keyboard (`,` is the code of
+            // `Z`). It needs no Shift, and the one the user holds stays as it is.
+            return inputs.into_iter().map(marks).collect();
+        }
         let mut result = Vec::with_capacity(4);
         let shifted = self.shifted_for(stroke, group.unwrap_or(stroke.group));
         // Around the key: the Shift pressed before it, and its state after it.

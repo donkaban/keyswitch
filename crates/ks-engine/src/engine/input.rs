@@ -129,6 +129,9 @@ impl EngineCore {
             return Ok(());
         }
         if event.foreign && !self.shared.accepts_injected(&event) {
+            if self.packet_sign_ends_word(&event) {
+                return self.end_word_at_packet_sign(&event);
+            }
             self.observe_foreign_input(&event);
             return Ok(());
         }
@@ -652,6 +655,53 @@ impl EngineCore {
             self.untracked_token = true;
         }
         Ok(())
+    }
+
+    /// A sign another program typed as a character (`VK_PACKET` on Windows) right after a word typed on this keyboard.
+    ///
+    /// A macro that gives a key one sign in every layout (AutoHotkey's `{Text}`: the `/?` key typing `.`, and `,` with
+    /// Shift) types that sign as a character, not as a key, and no layout reads it otherwise: it is the same sign whatever
+    /// the word turns into. Taken for foreign input, it threw the word away, and a word typed in the wrong layout right
+    /// before such a comma stayed as typed: `htuekzhyyj,` (a user's log, 08.12.2026). Remote typing (TeamViewer) is no
+    /// such sign: its letters come as characters too and leave no word of this keyboard's before it.
+    ///
+    /// The word must end in a letter or a digit. A hook that sees the key before the macro does (the one installed last
+    /// is asked first) takes the key the macro then keeps from the window for a key of the word: the `/` of the English
+    /// layout joins it (`htuekzhyj/`), and a correction of that word would erase a character the window never had.
+    pub fn packet_sign_ends_word(&self, event: &KeyEvent) -> bool {
+        event.pressed
+            && event.key_name == ks_backend::constants::UNICODE_PACKET_KEY_NAME
+            && self.strokes.last().is_some_and(|stroke| pystr::isalnum(&stroke.character))
+            && !self.untracked_token
+            && self.deferred_action.is_none()
+            && self.shared.sensitive_context_window().is_none()
+            && !(event.control() || event.alt() || event.super_key())
+            && pystr::len(&event.character) == 1
+            && !pystr::isspace(&event.character)
+            && event.characters.iter().all(|character| *character == event.character)
+            && Self::is_boundary(event)
+            && !self.typed_elsewhere(event)
+    }
+
+    /// The word ends at a sign typed as a character (`packet_sign_ends_word`), as it ends at the sign's own key, and a
+    /// correction types the sign again as that character. Nothing is held down by a character: no key of it comes up for
+    /// the correction to wait for (the release of another program's key never reaches the engine as typing).
+    fn end_word_at_packet_sign(&mut self, event: &Stroke) -> EngineResult<()> {
+        technical_event!(
+            self.shared, "packet_sign_boundary",
+            "application": self.backend.active_application(),
+            "word_length": self.strokes.len(),
+        );
+        self.character_before_key = std::mem::take(&mut self.last_key_character);
+        event.character.clone_into(&mut self.last_key_character);
+        self.key_after_erased_mention = std::mem::take(&mut self.mention_erased);
+        self.note_text_key(event);
+        self.note_caret_text(event);
+        self.commit_word(event)?;
+        if self.pending_trigger_keycode == i64::from(event.keycode) {
+            self.pending_trigger_keycode = -1;
+        }
+        self.maybe_execute_pending(event)
     }
 
     /// Only one simple character per physical key can be backspaced.

@@ -1460,6 +1460,53 @@ fn keys_other_programs_inject_are_marked_and_replayed_as_theirs() {
     subject.stop();
 }
 
+/// A character another program types (a macro's `{Text},`) reaches the engine as that character in every layout, for the
+/// engine to take a sign for the end of a word; one that types nothing to see carries no character.
+#[test]
+fn a_character_another_program_types_is_that_character_in_every_layout() {
+    let api = FakeWindowsAPI::plain();
+    let subject = backend(&api);
+    let delivered = collected();
+    subject.start(collecting(&delivered)).unwrap();
+    let hook = api.hook();
+    let foreign = |event: NativeKeyEvent| NativeKeyEvent { foreign: true, ..event };
+    assert!(!hook(foreign(native(true, VK_PACKET, character(","), false, 10))));
+    assert!(!hook(foreign(native(true, VK_PACKET, u32::from('\r'), false, 11))));
+    {
+        let delivered = delivered.lock().unwrap();
+        let [comma, carriage_return] = delivered.as_slice() else { panic!("two keys: {delivered:?}") };
+        assert_eq!((comma.key_name.as_str(), comma.character.as_str()), (UNICODE_PACKET_KEY_NAME, ","));
+        assert_eq!(comma.characters, [",", ","]);
+        assert!(comma.foreign);
+        assert_eq!((carriage_return.character.as_str(), carriage_return.characters.as_slice()), ("", ["", ""].map(str::to_owned).as_slice()));
+    }
+    assert!(lock(&subject.inner.translations).is_empty());
+    subject.stop();
+}
+
+/// The sign that ended a word as such a character is typed again as that character after the converted word: by its scan
+/// code, which is the character, it was another key (`,` is the code of `Z`).
+#[test]
+fn a_sign_typed_as_a_character_goes_again_as_that_character() {
+    let api = FakeWindowsAPI::plain();
+    let subject = backend(&api);
+    let comma = KeyEvent {
+        keycode: character(","),
+        key_name: UNICODE_PACKET_KEY_NAME.to_owned(),
+        character: ",".to_owned(),
+        characters: vec![",".to_owned(), ",".to_owned()],
+        state: SHIFT_MASK,
+        foreign: true,
+        ..key_event()
+    };
+    let strokes = [key_event()];
+    subject.inject_correction(Injection { boundary: Some(&comma), source_group: Some(0), ..injection(&strokes, 1) }).unwrap();
+    let comma = character(",");
+    assert_eq!(typed_after_the_backspaces(&api), [(true, SCAN_CODE_A, false), (false, SCAN_CODE_A, false), (true, comma, true), (false, comma, true)]);
+    let backspaces = api.sent()[0].iter().filter(|item| item.virtual_key == VK_BACK && item.pressed).count();
+    assert_eq!(backspaces, 2, "the letter and the sign");
+}
+
 /// A layout is asked of the window only once it has had time to read the keys this program typed: asked at once, the
 /// request is read before those keys and changes the layout under them.
 #[test]
