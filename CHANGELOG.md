@@ -4,6 +4,8 @@ All notable changes to KeySwitch are documented in this file.
 
 ## Unreleased
 
+## 0.79.0 — 2026-12-08
+
 - Windows: an early switch in the middle of a word no longer waits for every key to come up when keys overlap in fast typing: it runs as soon as the key that completed the prefix comes up, even with the next letter already held. A held Shift, Ctrl or Alt still holds it back, and in windows of remote sessions and virtual machines that receive keys one by one it waits as before.
 - When a browser or an editor built on Electron shows the last typed letters late, an early switch waits for the field up to the time of «Ждать отстающее поле» (wait for a lagging field, 300 ms by default) instead of giving up the switch. A word finished before the field shows it is decided at its space, as before.
 - In a field KeySwitch cannot read, the word typed after moving the cursor back to the end of the text with the right arrow is corrected again. KeySwitch counts the characters the arrows pass; once none is left after the cursor and a space separates the new word, the word is decided as any other, an early switch and a held Enter included. Stopping before the end, pressing the right arrow past the end, typing right onto the previous word, selecting with Shift+Right or jumping with Up, Down, Home or End still leaves the next word as typed, because what stands before it is unknown there.
