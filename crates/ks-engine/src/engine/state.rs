@@ -315,6 +315,7 @@ impl EngineCore {
         self.shared.set_front_excluded(false);
         self.convert_press_at = 0.0;
         let dropped = self.strokes.len();
+        self.snippet_reset(false);
         self.clear_word(None, "focus_changed");
         self.caret_right = Some(0);
         self.end_is_space = false;

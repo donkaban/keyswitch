@@ -88,6 +88,7 @@ impl EngineCore {
         if self.shared.input_overflow.swap(false, std::sync::atomic::Ordering::Relaxed) {
             self.forget_taps();
             self.complete_deferred_action(false, "input_overflow");
+            self.snippet_reset(false);
             self.clear_word(Some("Очередь ввода переполнена"), "input_overflow");
             self.forget_caret_right();
             self.untracked_token = true;
@@ -104,6 +105,7 @@ impl EngineCore {
             }
             self.shared.set_sensitive_context_window(None);
             self.convert_press_at = 0.0;
+            self.snippet_reset(false);
             self.clear_word(None, "pointer_activity");
             self.untracked_token = false;
             // A click often lands in an empty field, which is exactly where the first
@@ -118,6 +120,7 @@ impl EngineCore {
         if self.shared.input_suspended() {
             // The rule window is open: what is typed there is a rule, not text, and the text is left where it was.
             self.forget_text_after_correction();
+            self.snippet_reset(false);
             self.forget_caret_right();
             if event.pressed && (!self.strokes.is_empty() || !self.symbol_strokes.is_empty()) {
                 self.clear_word(None, "rule_editor_open");
@@ -287,6 +290,7 @@ impl EngineCore {
             // letter a correction typed again is counted as come back.
             self.owed_late_letter();
             self.convert_press_at = 0.0;
+            self.snippet_reset(false);
             self.action_goes_on("typed_in_another_window");
             self.clear_word(None, "typed_in_another_window");
             self.forget_caret_right();
@@ -314,11 +318,14 @@ impl EngineCore {
             return Ok(());
         }
         if event.control() || event.alt() || event.super_key() {
+            // A shortcut may paste, cut or move the caret: what stands before it is not known key by key.
+            self.snippet_reset(false);
             self.clear_word(None, "modifier_shortcut");
             self.forget_caret_right();
             return Ok(());
         }
         if event.key_name == "BackSpace" {
+            self.snippet_backspace();
             self.note_backspace();
             if self.strokes.is_empty() {
                 self.personal_word_settled(false);
@@ -421,6 +428,10 @@ impl EngineCore {
                     // a Tab held in a game came once, after it was let go, and one held for two seconds never came.
                     self.complete_deferred_action(true, "application_excluded");
                 } else {
+                    if self.snippet_key(&event)? {
+                        // The abbreviation before it is replaced first, and the key goes on after (maybe_execute_pending).
+                        return Ok(());
+                    }
                     if !self.strokes.is_empty() && !self.untracked_token {
                         self.commit_word(&event)?;
                     } else {
@@ -433,6 +444,9 @@ impl EngineCore {
             // submit a chat and Tab may focus another field; neither can be
             // undone with one BackSpace and safely replayed.
             self.clear_word(None, "action_boundary_already_delivered");
+            // A new line or another field: nothing stands before the next key. An abbreviation is not replaced at a key
+            // the window has had already (X11, where the hook cannot keep it back).
+            self.snippet_reset(true);
             self.untracked_token = false;
             self.caret_moved = false;
             self.caret_right = Some(0);
@@ -444,7 +458,14 @@ impl EngineCore {
         }
         if self.shared.sensitive_context_window().is_some() {
             self.forget_text_after_correction();
+            self.snippet_reset(false);
             self.forget_caret_right();
+            return Ok(());
+        }
+        if self.snippet_key(&event)? {
+            // An abbreviation ended here: it is replaced once the key comes up, and the key is no boundary of a word. The
+            // text goes in where the abbreviation stood, and the key after it, so the end of the text is that key.
+            self.note_caret_text(&event);
             return Ok(());
         }
         if self.owed_late_letter() {
