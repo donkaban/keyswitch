@@ -963,6 +963,10 @@ impl InputBackend for WindowsBackend {
         self.inner.api.keep_window_inactive(window)
     }
 
+    fn allows_pressed_letters_during_early_switch(&self) -> bool {
+        self.inner.typing_pace().is_none()
+    }
+
     fn read_clipboard_text(&self, limit: usize) -> Result<String, BackendError> {
         self.inner.clipboard_text_for_expansion(limit)
     }

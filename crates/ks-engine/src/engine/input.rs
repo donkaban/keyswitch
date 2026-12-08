@@ -37,6 +37,7 @@ impl EngineCore {
         self.forget_taps();
         technical_event!(self.shared, "hook_gap", "late_ms": gap.late_ms, "callback_ms": gap.callback_ms, "threshold_ms": HOOK_GAP_MS);
         self.clear_word(Some("Клавиши прошли мимо KeySwitch"), "hook_gap");
+        self.forget_caret_right();
         self.untracked_token = true;
         self.context_policy.stream.clear();
         true
@@ -89,6 +90,7 @@ impl EngineCore {
             self.complete_deferred_action(false, "input_overflow");
             self.snippet_reset(false);
             self.clear_word(Some("Очередь ввода переполнена"), "input_overflow");
+            self.forget_caret_right();
             self.untracked_token = true;
             self.context_policy.stream.clear();
         }
@@ -109,6 +111,8 @@ impl EngineCore {
             // A click often lands in an empty field, which is exactly where the first
             // word must still be corrected, so it is not treated as a caret move.
             self.caret_moved = false;
+            self.caret_right = Some(0);
+            self.end_is_space = false;
             self.contexts.clear();
             self.context_policy.stream.clear();
             return Ok(());
@@ -117,6 +121,7 @@ impl EngineCore {
             // The rule window is open: what is typed there is a rule, not text, and the text is left where it was.
             self.forget_text_after_correction();
             self.snippet_reset(false);
+            self.forget_caret_right();
             if event.pressed && (!self.strokes.is_empty() || !self.symbol_strokes.is_empty()) {
                 self.clear_word(None, "rule_editor_open");
             }
@@ -208,19 +213,19 @@ impl EngineCore {
             let window = self.focus_or_zero();
             self.context_policy.stream.focus(&application, window);
             self.log_input_edit(&event, &application);
-            // The conversion key going down is the conversion hotkey if it comes up alone, as Pause is, and no shortcut of
-            // its own, though Windows and macOS mark its press with its modifier: a key pressed with it is the shortcut,
-            // and that key's press says so here.
-            let conversion_key = self.tap_action(&event.key_name) == Some(TapAction::ConvertLast);
+            // A lone tap of Shift or Ctrl (`layout_switch_key`, `convert_last_key`) and the OS layout-switch chords
+            // (`Alt+Shift`, `Ctrl+Shift`) change no text, though Windows, macOS and Wayland mark a modifier's press
+            // with its own flag: a real shortcut carries a non-modifier key whose own press clears context below.
+            let layout_modifier = Self::is_layout_modifier_press(&event);
             if context_enabled {
-                let hotkey = conversion_key || ["toggle", "convert_last", "undo"].iter().chain(SELECTION_HOTKEYS.iter()).any(|name| self.matches_hotkey(name, &event));
+                let hotkey = layout_modifier || ["toggle", "convert_last", "undo"].iter().chain(SELECTION_HOTKEYS.iter()).any(|name| self.matches_hotkey(name, &event));
                 if !hotkey {
                     self.context_policy.stream.observe(&event);
                 }
             } else {
                 self.context_policy.stream.clear();
             }
-            if event.key_name == "BackSpace" || (!conversion_key && (event.control() || event.alt() || event.super_key())) {
+            if event.key_name == "BackSpace" || (!layout_modifier && (event.control() || event.alt() || event.super_key())) {
                 self.cancel_context_wait(if event.key_name == "BackSpace" { "backspace" } else { "modifier_shortcut" });
             }
         }
@@ -288,6 +293,7 @@ impl EngineCore {
             self.snippet_reset(false);
             self.action_goes_on("typed_in_another_window");
             self.clear_word(None, "typed_in_another_window");
+            self.forget_caret_right();
             self.contexts.clear();
             self.untracked_token = !Self::is_boundary(&event);
             return Ok(());
@@ -307,6 +313,7 @@ impl EngineCore {
         if let Some(selection_hotkey) = self.selection_hotkey(&event) {
             // The selected text is replaced: what stands after the last correction is no longer known.
             self.forget_text_after_correction();
+            self.forget_caret_right();
             self.schedule_selection_command(selection_hotkey);
             return Ok(());
         }
@@ -314,6 +321,7 @@ impl EngineCore {
             // A shortcut may paste, cut or move the caret: what stands before it is not known key by key.
             self.snippet_reset(false);
             self.clear_word(None, "modifier_shortcut");
+            self.forget_caret_right();
             return Ok(());
         }
         if event.key_name == "BackSpace" {
@@ -331,6 +339,9 @@ impl EngineCore {
             // word untouchable because nobody knows what stands in front of it; a user
             // who then rubs that text out has answered the question - nothing does.
             self.caret_moved = false;
+            if self.caret_right == Some(0) {
+                self.end_is_space = false;
+            }
             if !self.strokes.is_empty() {
                 self.strokes.pop();
                 if self.strokes.is_empty() {
@@ -438,6 +449,8 @@ impl EngineCore {
             self.snippet_reset(true);
             self.untracked_token = false;
             self.caret_moved = false;
+            self.caret_right = Some(0);
+            self.end_is_space = true;
             self.contexts.clear();
             self.context_policy.stream.clear();
             self.shared.set_sensitive_context_window(None);
@@ -446,16 +459,20 @@ impl EngineCore {
         if self.shared.sensitive_context_window().is_some() {
             self.forget_text_after_correction();
             self.snippet_reset(false);
+            self.forget_caret_right();
             return Ok(());
         }
         if self.snippet_key(&event)? {
-            // An abbreviation ended here: it is replaced once the key comes up, and the key is no boundary of a word.
+            // An abbreviation ended here: it is replaced once the key comes up, and the key is no boundary of a word. The
+            // text goes in where the abbreviation stood, and the key after it, so the end of the text is that key.
+            self.note_caret_text(&event);
             return Ok(());
         }
         if self.owed_late_letter() {
             // Typed by a correction before an Enter that has gone on since: taken for the start of the line after that
             // Enter, it made a word of characters that are not there, and a correction of that word deleted others.
             self.clear_word(None, "late_key_after_its_action");
+            self.forget_caret_right();
             self.untracked_token = !Self::is_boundary(&event);
             return Ok(());
         }
@@ -477,15 +494,18 @@ impl EngineCore {
                 "character_categories": event.characters.iter().map(|char| char.chars().next().map_or("empty", category)).collect::<Vec<_>>(),
             );
             self.clear_word(None, "unrepresentable_text");
+            self.forget_caret_right();
             self.untracked_token = !Self::is_boundary(&event);
             return Ok(());
         }
         if self.strokes.len() + self.symbol_strokes.len() >= MAX_WORD_STROKES {
             self.clear_word(None, "token_too_long");
+            self.forget_caret_right();
             self.untracked_token = !Self::is_boundary(&event);
             return Ok(());
         }
         self.note_text_key(&event);
+        self.note_caret_text(&event);
         if !self.strokes.is_empty() && (WORD_JOINERS.contains(&event.character.as_str()) || matches!(event.character.as_str(), "_" | "@" | "/" | "\\" | "=")) {
             self.strokes.push(event.clone());
             self.mark_word_activity();
@@ -575,9 +595,12 @@ impl EngineCore {
         if is_navigation_key(&event.key_name) {
             // The caret moved: what was typed belongs to another position, and
             // the engine no longer knows what stands in front of the new one.
+            // Unmodified `Right` that stops at the end with no tracked characters
+            // remaining after the caret and whitespace already at that end leaves
+            // the next word free to convert.
             self.last_committed_stale = true;
             self.clear_word(None, "navigation");
-            self.caret_moved = true;
+            self.caret_moved = self.step_caret(&event);
             return Ok(());
         }
         if !event.character.is_empty() {
@@ -613,6 +636,7 @@ impl EngineCore {
             self.after_mention_head(&event, None);
         } else if event.key_name != "Pause" && event.key_name != "Break" {
             self.clear_word(None, "untracked_key");
+            self.forget_caret_right();
             self.untracked_token = true;
         }
         Ok(())
@@ -749,6 +773,82 @@ impl EngineCore {
 
     pub fn selection_hotkey(&self, event: &KeyEvent) -> Option<&'static str> {
         SELECTION_HOTKEYS.iter().copied().find(|name| self.matches_hotkey(name, event))
+    }
+
+    pub(crate) fn forget_caret_right(&mut self) {
+        self.caret_right = None;
+        self.end_is_space = false;
+    }
+
+    #[must_use]
+    fn is_layout_modifier_press(event: &KeyEvent) -> bool {
+        if event.super_key() {
+            return false;
+        }
+        match event.key_name.as_str() {
+            "Alt_L" | "Alt_R" => !event.control(),
+            "Control_L" | "Control_R" => !event.alt(),
+            "Shift_L" | "Shift_R" => !(event.control() && event.alt()),
+            _ => false,
+        }
+    }
+
+    fn note_caret_text(&mut self, event: &KeyEvent) {
+        if self.caret_right != Some(0) {
+            return;
+        }
+        if matches!(event.key_name.as_str(), "space") || pystr::isspace(&event.character) {
+            self.end_is_space = true;
+            if self.strokes.is_empty() {
+                self.caret_moved = false;
+            }
+        } else if !event.character.is_empty() {
+            self.end_is_space = false;
+        }
+    }
+
+    fn step_caret(&mut self, event: &KeyEvent) -> bool {
+        if event.shift() {
+            self.forget_caret_right();
+            return true;
+        }
+        match event.key_name.as_str() {
+            "Left" => {
+                if let Some(right) = self.caret_right.as_mut() {
+                    *right = right.saturating_add(1);
+                }
+                true
+            }
+            "Right" => {
+                // Nothing counted to the right is no proof that nothing stands there: the click, the Enter or the
+                // window the count began at left the rest of the text unknown, and Right may go into it (a shell takes
+                // its suggestion so). The caret counts from there, as from a click: what stands before it is unknown.
+                match self.caret_right {
+                    Some(right) if right > 0 => {
+                        self.caret_right = Some(right - 1);
+                        right > 1 || !self.end_is_space
+                    }
+                    Some(_) => {
+                        self.end_is_space = false;
+                        true
+                    }
+                    None => true,
+                }
+            }
+            "Delete" => {
+                if let Some(right) = self.caret_right.as_mut() {
+                    if *right == 1 {
+                        self.end_is_space = false;
+                    }
+                    *right = right.saturating_sub(1);
+                }
+                true
+            }
+            _ => {
+                self.forget_caret_right();
+                true
+            }
+        }
     }
 
     pub fn caret_unknown(&self) -> bool {

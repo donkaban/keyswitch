@@ -1745,3 +1745,173 @@ fn early_prefix_field_caches_input_buffer_only_until_new_word() {
     bundle.give_back(session);
     bundle.clean();
 }
+
+/// An early switch whose key came up while another letter is still held (typing with overlapping keys) runs at once on a
+/// backend that allows it, never while a modifier is held, and waits for every key on the others. A field that has not
+/// shown the last letters yet holds the early switch for the field's catch-up time instead of dropping it: the wait keeps
+/// its first deadline while the word grows, no second early switch is planned meanwhile, and the switch runs for the
+/// whole word once the field shows it.
+#[test]
+fn early_switch_executes_on_rollover_and_waits_for_a_field_behind() {
+    use ks_backend::backend::InputBackend;
+    use ks_backend::{BackendError, BackendProbe, FocusInfo, Injection, KeyListener};
+
+    struct RolloverBackend {
+        inner: Arc<dyn InputBackend>,
+        allow_rollover: bool,
+    }
+    impl InputBackend for RolloverBackend {
+        fn start(&self, listener: KeyListener) -> Result<(), BackendError> { self.inner.start(listener) }
+        fn set_key_filter(&self, filter: Option<ks_backend::KeyFilter>) { self.inner.set_key_filter(filter); }
+        fn hold_input(&self) { self.inner.hold_input(); }
+        fn release_input(&self) -> Result<i32, BackendError> { self.inner.release_input() }
+        fn complete_action(&self, deliver: bool) -> Result<i32, BackendError> { self.inner.complete_action(deliver) }
+        fn stop(&self) { self.inner.stop(); }
+        fn close(&self) { self.inner.close(); }
+        fn current_group(&self) -> Result<i32, BackendError> { self.inner.current_group() }
+        fn switch_group(&self, group: i32) -> Result<(), BackendError> { self.inner.switch_group(group) }
+        fn active_application(&self) -> String { self.inner.active_application() }
+        fn focused_window(&self) -> Option<FocusInfo> { self.inner.focused_window() }
+        fn probe(&self) -> BackendProbe { self.inner.probe() }
+        fn inject_correction(&self, injection: Injection<'_>) -> Result<i32, BackendError> { self.inner.inject_correction(injection) }
+        fn allows_pressed_letters_during_early_switch(&self) -> bool { self.allow_rollover }
+    }
+
+    let mut bundle = Bundle::load(None);
+    let mut session = session(&mut bundle);
+    session.backend.set_text("ghbd".chars().collect());
+    session.backend.set_caret(4);
+    let base_backend = session.core.backend.clone();
+    assert!(!base_backend.allows_pressed_letters_during_early_switch());
+    let app = base_backend.active_application();
+    let native_field = |before: &str, after: &str| {
+        let mut snap = field(before, after);
+        snap.application.clone_from(&app);
+        "accessibility".clone_into(&mut snap.source);
+        snap
+    };
+    let reader = Fixed::new("", "");
+    session.core.context_policy.reader = Some(reader.clone());
+    let core = &mut session.core;
+    set(core, "detection.early_switch", true.into());
+    set(core, "detection.context_read_field", true.into());
+    set(core, "detection.field_catch_up", "300".into());
+    // A prefix model of schema two that converts every prefix it is asked about.
+    let always = ks_context::prefix_model::PrefixModel {
+        weights: ks_context::flat_table::WeightTable::from_entries(vec![("bias", [0.0, 9.0, 0.0, 0.0])]),
+        version: "prefix-v2-000000000000".to_owned(),
+        conversion_threshold: 0.99,
+    };
+    core.prefix_model = Some(Arc::new(ks_context::VersionedPrefixModel { model: always, feature_version: 2, thresholds: None, lexicon: None }));
+    reader.show(Some(native_field("ghbd", "")));
+    core.strokes = keys("ghbd");
+    core.source_group = 0;
+    core.maybe_early_switch().expect("ok");
+    assert!(core.pending.is_some(), "the early switch is planned at the fourth letter");
+
+    // The usual backend waits while another letter key stays pressed.
+    let trigger_up = KeyEvent { pressed: false, ..(**core.strokes.last().expect("four letters")).clone() };
+    core.pressed.insert(99);
+    core.maybe_execute_pending(&trigger_up).expect("ok");
+    assert!(core.pending.is_some(), "the usual backend waits until every key is up");
+    // A backend that allows held letters still waits while a modifier is held.
+    core.backend = Arc::new(RolloverBackend { inner: base_backend.clone(), allow_rollover: true });
+    core.modifier_keycodes.insert(50);
+    core.maybe_execute_pending(&trigger_up).expect("ok");
+    assert!(core.pending.is_some(), "a held modifier still holds the early switch");
+    core.modifier_keycodes.clear();
+    core.pending = None;
+    core.pending_trigger_keycode = -1;
+    core.early_field = None;
+    core.pressed.clear();
+
+    // The field shows one letter fewer than typed: the early switch waits for it instead of being dropped.
+    session.backend.set_text("ghbdt".chars().collect());
+    session.backend.set_caret(5);
+    let core = &mut session.core;
+    reader.show(Some(native_field("ghbd", "")));
+    core.strokes = keys("ghbd");
+    core.source_group = 0;
+    core.maybe_early_switch().expect("ok");
+    assert!(core.pending.is_some());
+    let trigger_d_up = KeyEvent { pressed: false, ..(**core.strokes.last().expect("four letters")).clone() };
+    core.pressed.insert(99);
+    reader.show(Some(native_field("ghb", "")));
+    core.maybe_execute_pending(&trigger_d_up).expect("ok");
+    assert!(core.pending.is_none());
+    let first_wait = core.field_wait.clone().expect("the early switch waits for the field");
+    // While it waits, the next letter plans no second early switch.
+    core.strokes.push(key('t'));
+    core.presses_handled += 1;
+    core.maybe_early_switch().expect("ok");
+    assert!(core.pending.is_none());
+    // Still a letter behind: the wait goes on with the deadline it began with.
+    reader.show(Some(native_field("ghbd", "")));
+    core.retry_field_wait().expect("ok");
+    let second_wait = core.field_wait.clone().expect("still waiting");
+    assert_eq!(second_wait.deadline, first_wait.deadline);
+    // The field shows the whole word: the switch runs for it while key 99 is still held.
+    reader.show(Some(native_field("ghbdt", "")));
+    core.retry_field_wait().expect("ok");
+    assert!(core.field_wait.is_none());
+    assert_eq!(core.early_switch_origin, Some(0));
+
+    // A word the early switch no longer applies to while it waits (the setting turned off) is dropped.
+    core.early_switch_origin = None;
+    core.early_switch_at = None;
+    core.source_group = 0;
+    let mut bad_plan = (*plan("ghbd", "прив", None)).clone();
+    bad_plan.mode = "early";
+    bad_plan.context_field = "1".to_owned();
+    core.strokes = keys("ghbd");
+    core.field_wait = Some(FieldWait { plan: Arc::new(bad_plan), learning_prompt: None, deadline: f64::MAX, presses: core.presses_handled, rolled: 0 });
+    set(core, "detection.early_switch", false.into());
+    core.retry_field_wait().expect("ok");
+    assert!(core.field_wait.is_none());
+    set(core, "detection.early_switch", true.into());
+
+    // An Enter kept back while the early switch waits, the word kept at that Enter: the wait has no word left to switch,
+    // and the Enter goes on with it given up rather than when its two seconds run out.
+    let mut kept_plan = (*plan("ghbd", "прив", None)).clone();
+    kept_plan.mode = "early";
+    kept_plan.context_field = "1".to_owned();
+    core.strokes = Vec::new();
+    core.pressed.clear();
+    core.field_wait = Some(FieldWait { plan: Arc::new(kept_plan), learning_prompt: None, deadline: f64::MAX, presses: core.presses_handled, rolled: 0 });
+    let enter = KeyEvent { pressed: true, keycode: 36, key_name: "Return".to_owned(), character: "\n".to_owned(), deferred: true, ..KeyEvent::default() };
+    core.deferred_action = Some(Arc::new(enter));
+    let delivered_before = core.actions_completed;
+    core.retry_field_wait().expect("ok");
+    assert!(core.field_wait.is_none());
+    assert!(core.deferred_action.is_none(), "the Enter goes on with the wait given up");
+    assert_eq!(core.actions_completed, delivered_before + 1);
+
+    // The word ended by a space while its early switch waits: the wait ends there, the word is decided at its boundary,
+    // and it stays the word Pause reaches.
+    let mut ended_plan = (*plan("ghbd", "прив", None)).clone();
+    ended_plan.mode = "early";
+    ended_plan.context_field = "1".to_owned();
+    core.strokes = keys("ghbdtn");
+    core.source_group = 0;
+    core.field_wait = Some(FieldWait { plan: Arc::new(ended_plan), learning_prompt: None, deadline: f64::MAX, presses: core.presses_handled, rolled: 0 });
+    core.commit_word(&key(' ')).expect("ok");
+    assert!(core.field_wait.is_none(), "the wait ends with the word");
+    assert!(!core.last_committed_stale, "Pause still reaches the word");
+    core.pending = None;
+
+    // With the field's catch-up time off, a field behind drops the early switch at once and the word stays tracked.
+    set(core, "detection.early_switch", true.into());
+    set(core, "detection.field_catch_up", "off".into());
+    let mut drop_plan = (*plan("ghbdtn", "привет", None)).clone();
+    drop_plan.mode = "early";
+    drop_plan.context_field = "1".to_owned();
+    reader.show(Some(field("ghbd", "")));
+    core.strokes = keys("ghbdtn");
+    assert!(!core.execute_correction(Arc::new(drop_plan), None));
+    assert!(core.field_wait.is_none());
+    assert!(!core.strokes.is_empty());
+
+    core.backend = base_backend;
+    bundle.give_back(session);
+    bundle.clean();
+}

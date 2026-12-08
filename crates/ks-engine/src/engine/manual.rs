@@ -427,6 +427,7 @@ impl EngineCore {
             return;
         }
         self.convert_press_at = 0.0;
+        self.forget_caret_right();
         if !self.foreign_input_active {
             self.foreign_input_active = true;
             technical_event!(

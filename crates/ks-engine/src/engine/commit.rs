@@ -45,6 +45,12 @@ impl EngineCore {
             self.pending = None;
             self.learning_prompt_after = None;
         }
+        if self.field_wait.as_ref().is_some_and(|wait| matches!(wait.plan.mode, "early")) {
+            // The word ended while its early switch waited for the field: it is decided whole at its boundary, as one whose
+            // field never caught up, and stays the word Pause reaches.
+            self.field_wait = None;
+            technical_event!(self.shared, "field_wait_dropped", "mode": "early", "reason": "word_committed");
+        }
         let typed = self.strokes.clone();
         // Signs typed in front of the word's first letter: a quotation mark there is closed by one at its end.
         let opened: Strokes =

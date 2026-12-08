@@ -3,8 +3,9 @@
 //! when the part after it is a word as typed.
 #![cfg(any(not(debug_assertions), coverage))]
 
+use std::sync::Arc;
 use ks_backend::KeyEvent;
-use ks_backend::constants::SHIFT_MASK;
+use ks_backend::constants::{ALT_MASK, CONTROL_MASK, SHIFT_MASK, SUPER_MASK};
 use ks_config::config::SettingsStore;
 use ks_config::constants::{DETECTION_CONTEXT_READ_FIELD, DETECTION_CORRECT_ON_SPACE, DIAGNOSTICS_TECHNICAL_LOGGING, EXCLUSIONS_APPLICATIONS};
 use ks_replay::harness::{Bundle, KEYS, PAUSE_KEYCODE, Session};
@@ -369,5 +370,130 @@ fn a_waiting_letter_before_a_word_sent_with_enter_is_asked_with_that_word() {
         assert_eq!(session.backend.stop_watching_enter().as_deref(), Some(sent), "{english} and {key}");
         bundle.give_back(session);
     }
+    bundle.clean();
+}
+
+/// Switching the layout with `Alt+Shift` or `Ctrl+Shift` in an unreadable field keeps observed context (`сравни `)
+/// intact even when the backend marks modifier presses with their own flag (Windows, macOS, Wayland); `Super`,
+/// `Ctrl+Alt` and real shortcuts (`Ctrl+V`) still clear observed context.
+#[test]
+fn layout_switch_modifier_chords_keep_observed_context() {
+    let mut bundle = Bundle::load(None);
+    let mod_tap = |session: &mut Session, name: &str, keycode: u32, state: u32| {
+        let event = KeyEvent {
+            pressed: true,
+            keycode,
+            key_name: name.to_owned(),
+            characters: vec![String::new(), String::new()],
+            group: session.backend.group(),
+            state,
+            ..KeyEvent::default()
+        };
+        session.handle(event.clone());
+        session.handle(KeyEvent { pressed: false, ..event });
+    };
+    for chord in [
+        [("Alt_L", 64, ALT_MASK), ("Shift_L", 50, ALT_MASK | SHIFT_MASK)],
+        [("Control_L", 37, CONTROL_MASK), ("Shift_R", 62, CONTROL_MASK | SHIFT_MASK)],
+        [("Shift_L", 50, SHIFT_MASK), ("Alt_R", 108, SHIFT_MASK | ALT_MASK)],
+        [("Shift_R", 62, SHIFT_MASK), ("Control_R", 105, SHIFT_MASK | CONTROL_MASK)],
+    ] {
+        let mut session = bundle.session("firefox", 1, Vec::new());
+        session.core.settings.write(DETECTION_CONTEXT_READ_FIELD, false, false).expect("in memory");
+        keys(&mut session, "chfdyb ");
+        for (name, code, state) in chord {
+            mod_tap(&mut session, name, code, state);
+        }
+        assert_eq!(session.core.context_policy.stream.text, "сравни ", "{chord:?}");
+        session.select_layout(0);
+        keys(&mut session, "docker c ");
+        assert_eq!(session.backend.text().iter().collect::<String>(), "сравни docker с ", "{chord:?}");
+        bundle.give_back(session);
+    }
+
+    // Super, Ctrl+Alt, and Shift while both Ctrl and Alt are held still clear the observed stream.
+    for (name, code, state) in [
+        ("Super_L", 133, SUPER_MASK),
+        ("Alt_L", 64, CONTROL_MASK | ALT_MASK),
+        ("Control_L", 37, CONTROL_MASK | ALT_MASK),
+        ("Shift_L", 50, CONTROL_MASK | ALT_MASK | SHIFT_MASK),
+    ] {
+        let mut session = bundle.session("firefox", 1, Vec::new());
+        session.core.settings.write(DETECTION_CONTEXT_READ_FIELD, false, false).expect("in memory");
+        keys(&mut session, "chfdyb ");
+        assert!(!session.core.context_policy.stream.text.is_empty());
+        mod_tap(&mut session, name, code, state);
+        assert!(session.core.context_policy.stream.text.is_empty(), "{name} ({state}) clears stream");
+        bundle.give_back(session);
+    }
+    bundle.clean();
+}
+
+/// A false early switch must not leave a trailing layout-letter key (`ю`, `б`, ...) stranded as punctuation on Space
+/// or turn a hyphenated word into mixed script on Pause, while true early switches with punctuation or mixed tails stay.
+#[test]
+fn early_switch_settles_trailing_layout_letter_and_hyphenated_pause() {
+    let mut bundle = Bundle::load(None);
+    // A prefix model of schema two that converts every prefix it is asked about, from the fourth letter.
+    let always_early = || {
+        let model = ks_context::prefix_model::PrefixModel {
+            weights: ks_context::flat_table::WeightTable::from_entries(vec![("bias", [0.0, 9.0, 0.0, 0.0])]),
+            version: "prefix-v2-000000000000".to_owned(),
+            conversion_threshold: 0.99,
+        };
+        Arc::new(ks_context::VersionedPrefixModel { model, feature_version: 2, thresholds: None, lexicon: None })
+    };
+
+    // 1. A false early switch on a Russian word ending in a punctuation-key letter (`ю` = `.`): Space reverts the whole
+    // word.
+    let mut session = bundle.session("firefox", 1, Vec::new());
+    session.core.settings.write(DETECTION_CONTEXT_READ_FIELD, true, false).expect("in memory");
+    session.core.prefix_model = Some(always_early());
+    keys(&mut session, "ltkf. ");
+    assert_eq!(session.backend.text().iter().collect::<String>(), "делаю ");
+    assert_eq!(session.backend.group(), 1);
+    bundle.give_back(session);
+
+    // 2. A true early switch on an English word followed by `.`: its reading in the layout it left is no word, so the
+    // switched word stays.
+    let mut session = bundle.session("firefox", 1, Vec::new());
+    session.core.settings.write(DETECTION_CONTEXT_READ_FIELD, true, false).expect("in memory");
+    session.core.prefix_model = Some(always_early());
+    keys(&mut session, "switch. ");
+    assert_eq!(session.backend.text().iter().collect::<String>(), "switch. ");
+    assert_eq!(session.backend.group(), 0);
+    bundle.give_back(session);
+
+    // 3. An early switch and a trailing `;` whose whole reading in the layout it left is a word (`кутеж`), while the
+    // switched reading is an English word (`rent`) and no context prediction settles it: the switched word stays.
+    let mut session = bundle.session("firefox", 1, Vec::new());
+    session.core.settings.write(DETECTION_CONTEXT_READ_FIELD, true, false).expect("in memory");
+    session.core.prefix_model = Some(always_early());
+    keys(&mut session, "rent");
+    session.core.settings.write(ks_config::constants::DETECTION_CONTEXT_AWARE, false, false).expect("in memory");
+    keys(&mut session, "; ");
+    assert_eq!(session.backend.text().iter().collect::<String>(), "rent; ");
+    bundle.give_back(session);
+
+    // 4. A false early switch inside a Russian hyphenated word followed by Pause: the whole token reverts, not its tail.
+    let mut session = bundle.session("firefox", 1, Vec::new());
+    session.core.settings.write(DETECTION_CONTEXT_READ_FIELD, true, false).expect("in memory");
+    session.core.prefix_model = Some(always_early());
+    keys(&mut session, "rfrjq-nj");
+    session.idle(1.0);
+    assert_eq!(session.backend.text().iter().collect::<String>(), "какой-то");
+    assert_eq!(session.backend.group(), 1);
+    bundle.give_back(session);
+
+    // 5. A true early switch on an English head joined to a Russian word, followed by Pause: the whole token does not
+    // revert and only the part after the hyphen converts.
+    let mut session = bundle.session("firefox", 1, Vec::new());
+    session.core.settings.write(DETECTION_CONTEXT_READ_FIELD, true, false).expect("in memory");
+    keys(&mut session, "ljcnegty njkmrj mongo-cthdbcf");
+    session.idle(1.0);
+    assert_eq!(session.backend.text().iter().collect::<String>(), "доступен только mongo-сервиса");
+    assert_eq!(session.backend.group(), 1);
+    bundle.give_back(session);
+
     bundle.clean();
 }
