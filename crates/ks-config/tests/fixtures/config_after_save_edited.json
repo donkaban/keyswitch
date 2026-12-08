@@ -1,5 +1,5 @@
 {
-  "schema_version": 8,
+  "schema_version": 10,
   "enabled": false,
   "general": {
     "start_hidden": true,
@@ -23,7 +23,7 @@
     "correct_on_pause": true,
     "pause_delay_seconds": 0.7,
     "early_switch": true,
-    "early_switch_min_length": 4,
+    "early_switch_min_length": 2,
     "correct_on_space": true,
     "correct_on_enter": true,
     "correct_on_tab": true,

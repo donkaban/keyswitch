@@ -319,8 +319,8 @@ pub fn autocorrection_settings() -> Vec<SettingSpec> {
                 "detection.early_switch_min_length",
                 "Символов до ранней смены",
                 &format!(
-                    "Минимум для проверки; значение {} действует только в словарном алгоритме. \
-                     Модель проверяет префиксы длиной {PREFIX_MIN_CHARACTERS}–{PREFIX_MAX_CHARACTERS} и ждёт при сомнении.",
+                    "Минимум букв для проверки ({}–{PREFIX_MAX_CHARACTERS}); словарный режим без модели начинает с 3, \
+                     предыдущие модели (v2–v4) — с {PREFIX_MIN_CHARACTERS}. Модель ждёт при сомнении.",
                     EARLY_SWITCH_MIN_LENGTH_SETTING_MIN.to::<i64>()
                 ),
                 Int,
@@ -1707,7 +1707,7 @@ mod tests {
         let hotkeys = hotkey_settings();
         assert!(find(&hotkeys, "hotkeys.undo").description.ends_with("Доступно 10 секунд после исправления."));
         assert!(find(&update_settings(), "updates.check_automatically").description.ends_with("раз в 6 часов."));
-        assert!(find(&autocorrection_settings(), "detection.early_switch_min_length").description.contains("значение 3 действует"));
+        assert!(find(&autocorrection_settings(), "detection.early_switch_min_length").description.contains("2–12"));
         assert_eq!(hotkeys.len(), 10);
         let tap = find(&hotkeys, "detection.layout_switch_key");
         assert_eq!((tap.kind, control_text(tap, Some(&json!(""))), control_text(tap, Some(&json!("Shift_L")))), (Choice, "Выключено".to_owned(), "Левый Shift".to_owned()));

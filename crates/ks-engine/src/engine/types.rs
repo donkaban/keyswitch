@@ -342,6 +342,29 @@ pub struct ProvisionalWord {
     pub deadline: f64,
 }
 
+/// Which cross-layout boundary sign was remembered (`?` -> `,` or `/` -> `.`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundarySignKind {
+    /// `?` typed in US layout intending Russian `,` (converts only before a lowercase converted word).
+    Comma,
+    /// `/` typed in US layout intending Russian `.` (converts only before an uppercase converted word).
+    Period,
+}
+
+/// A punctuation key typed right after a kept English word (`?` for Russian `,`, or `/` for Russian `.`)
+/// that converts with the next word when that word converts from English to Russian.
+#[derive(Clone, Debug)]
+pub struct PendingBoundarySign {
+    pub kind: BoundarySignKind,
+    pub sign: Stroke,
+    pub space: Option<Stroke>,
+    pub source_group: i64,
+    pub target_group: i64,
+    pub window: i64,
+    pub deadline: f64,
+    pub application: String,
+}
+
 /// A word left as typed at a space that the next word may still take along.
 ///
 /// `baseline` is the detector's decision, or None for a token that was not decided at all.

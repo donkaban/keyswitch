@@ -252,20 +252,50 @@ pub fn captured_source_curriculum(tools: &Tools, source: &CapturedSource, option
     Ok((result, report))
 }
 
+#[derive(serde::Deserialize)]
+struct CapturedOptions {
+    #[serde(default)]
+    sample_weight: f64,
+    #[serde(default = "one_f64")]
+    convert_weight: f64,
+    #[serde(default = "one_f64")]
+    wait_weight: f64,
+    #[serde(default)]
+    token_cap: i64,
+    #[serde(default)]
+    captured: BTreeMap<String, Vec<[String; 2]>>,
+}
+
+const fn one_f64() -> f64 {
+    1.0
+}
+
 /// `captured_head_curriculum`: a head's frames of one split: the questions about tokens of its class.
-#[expect(clippy::float_cmp, reason = "the exact double is the meaning here, as it is in the Python this was checked against")]
 pub fn captured_head_curriculum(tools: &Tools, split: &str, options: &Value, question: &dyn Fn(&ContextEvidence) -> bool, category: &str) -> Result<Curriculum, String> {
+    let parsed = <CapturedOptions as serde::Deserialize>::deserialize(options).map_err(|error| error.to_string())?;
+    captured_head_frames(tools, split, &parsed, question, category, false)
+}
+
+/// Like `captured_head_curriculum`, also preserving explicit `wait` labels (for heads that defer at their own boundary,
+/// such as the single-letter head `letter|`).
+pub fn captured_head_curriculum_with_wait(tools: &Tools, split: &str, options: &Value, question: &dyn Fn(&ContextEvidence) -> bool, category: &str) -> Result<Curriculum, String> {
+    let parsed = <CapturedOptions as serde::Deserialize>::deserialize(options).map_err(|error| error.to_string())?;
+    captured_head_frames(tools, split, &parsed, question, category, true)
+}
+
+#[expect(clippy::float_cmp, reason = "the exact double is the meaning here, as it is in the Python this was checked against")]
+fn captured_head_frames(tools: &Tools, split: &str, options: &CapturedOptions, question: &dyn Fn(&ContextEvidence) -> bool, category: &str, allow_wait: bool) -> Result<Curriculum, String> {
     let named: Vec<(String, String)> = options
-        .get("captured")
-        .and_then(|table| table.get(split))
-        .and_then(Value::as_array)
-        .map_or_default(|items| items.iter().map(|pair| (pair[0].as_str().unwrap_or("").to_owned(), pair[1].as_str().unwrap_or("").to_owned())).collect());
+        .captured
+        .get(split)
+        .map_or_default(|items| items.iter().map(|pair| (pair[0].clone(), pair[1].clone())).collect());
     if named.is_empty() {
         return Ok((Vec::new(), json!({"frames": 0, "scope": "not used"})));
     }
-    let weight = options.float("sample_weight");
-    let convert_weight = options.float_or("convert_weight", 1.0);
-    let token_cap = options.int_or("token_cap", 0);
+    let weight = options.sample_weight;
+    let convert_weight = options.convert_weight;
+    let wait_weight = options.wait_weight;
+    let token_cap = options.token_cap;
     let mut rows = Vec::new();
     let mut counts = Counts::default();
     for (manifest, name) in &named {
@@ -273,7 +303,8 @@ pub fn captured_head_curriculum(tools: &Tools, split: &str, options: &Value, que
         let source = sources.iter().find(|item| file_name(&item.path) == *name).ok_or_else(|| format!("no captured file {name}"))?;
         for (item, label) in captured_rows(source)? {
             let action = ACTIONS[label];
-            if !matches!(action, Keep | Convert) || !question(&item) {
+            let allowed = matches!(action, Keep | Convert) || (allow_wait && action == Wait);
+            if !allowed || !question(&item) {
                 continue;
             }
             let mut origin = item.after_origin;
@@ -301,7 +332,12 @@ pub fn captured_head_curriculum(tools: &Tools, split: &str, options: &Value, que
             let application = APPLICATIONS[variant_choice(&identifier, "application", APPLICATIONS.len())];
             let field = field_of(application, "captured", &item.field.before, &item.field.after, item.field.role);
             counts.add(format!("{name}:{}", action.as_str()));
-            let mass = weight * if action == Convert { convert_weight } else { 1.0 };
+            let factor = match action {
+                Convert => convert_weight,
+                Wait => wait_weight,
+                Keep | Suggest => 1.0,
+            };
+            let mass = weight * factor;
             let mut row = ActionRow::new(identifier, item.original.as_str(), item.source_group, field, static_trigger(&item.trigger), action, category, item.boundary_text.as_str()).weighing(mass).originating(origin);
             row.literal_tail.clone_from(&item.literal_tail);
             row.before_origin = item.before_origin;

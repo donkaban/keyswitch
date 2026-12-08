@@ -4,7 +4,7 @@ mod support;
 
 use ks_context::context_model::{AfterOrigin, BeforeOrigin, ContextAction};
 use ks_lang::Resources;
-use ks_train::captured::{after_origin_of, captured_head_curriculum, captured_rows, captured_source_curriculum, captured_sources, group_of_word, role_of};
+use ks_train::captured::{after_origin_of, captured_head_curriculum, captured_head_curriculum_with_wait, captured_rows, captured_source_curriculum, captured_sources, group_of_word, role_of};
 use ks_train::heads::own_curriculum;
 use ks_train::tools::{Tools, reference_models};
 use serde_json::{Map, Value, json};
@@ -184,6 +184,7 @@ fn a_head_takes_the_questions_of_its_class_from_its_files() {
         question(1, "дом", "ljv", 1, &[]),
         question(1, "ljv", "дом", 0, &[("label", json!("convert"))]),
         question(1, "ljv", "дом", 0, &[("label", json!("wait"))]),
+        question(1, "ljv", "дом", 0, &[("label", "suggest".into())]),
         question(1, "щт", "on", 1, &[("label", json!("convert")), ("after_origin", json!("planned_next_conversion")), ("after", json!(" дом"))]),
         question(1, "ghbdtn", "привет", 0, &[("label", json!("convert")), ("after_origin", json!("planned_next_conversion")), ("after", json!(" дом"))]),
         question(1, "щт", "on", 1, &[("label", json!("convert")), ("after_origin", json!("planned_next_conversion")), ("after", json!(" "))]),
@@ -194,6 +195,8 @@ fn a_head_takes_the_questions_of_its_class_from_its_files() {
     let wanted = json!({"captured": {"train": [[manifest, "head.jsonl.xz"]]}, "sample_weight": 1.0, "convert_weight": 2.0, "token_cap": 0});
     let (frames, report) = captured_head_curriculum(&TOOLS, "train", &wanted, &|_| true, "test").expect("the frames");
     assert!(!frames.is_empty(), "{report}");
+    let (with_wait, _) = captured_head_curriculum_with_wait(&TOOLS, "train", &wanted, &|_| true, "test").expect("the frames with wait");
+    assert!(with_wait.len() > frames.len());
     let (none, _) = captured_head_curriculum(&TOOLS, "train", &wanted, &|_| false, "test").expect("the frames");
     assert!(none.is_empty());
     let (unused, said) = captured_head_curriculum(&TOOLS, "development", &wanted, &|_| true, "test").expect("the frames");

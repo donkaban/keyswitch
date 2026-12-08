@@ -1555,7 +1555,7 @@ fn a_reading_the_replay_types_is_booked_as_the_engines_unless_the_user_made_it()
 fn schema_four_model() -> ks_context::VersionedPrefixModel {
     let weights = ks_context::flat_table::WeightTable::from_entries(vec![("bias", [0.0, 5.43, 0.0, 0.0])]);
     let model = ks_context::prefix_model::PrefixModel { weights, version: "prefix-v4-000000000000".to_owned(), conversion_threshold: 0.99 };
-    ks_context::VersionedPrefixModel { model, feature_version: 4, thresholds: Some([0.985, 0.99]), lexicon: None }
+    ks_context::VersionedPrefixModel { model, feature_version: 4, thresholds: Some([0.985, 0.99]), lexicon: None, minimum_characters: None, length_thresholds: None }
 }
 
 #[test]
@@ -1802,7 +1802,14 @@ fn early_switch_executes_on_rollover_and_waits_for_a_field_behind() {
         version: "prefix-v2-000000000000".to_owned(),
         conversion_threshold: 0.99,
     };
-    core.prefix_model = Some(Arc::new(ks_context::VersionedPrefixModel { model: always, feature_version: 2, thresholds: None, lexicon: None }));
+    core.prefix_model = Some(Arc::new(ks_context::VersionedPrefixModel {
+        model: always,
+        feature_version: 2,
+        thresholds: None,
+        lexicon: None,
+        minimum_characters: None,
+        length_thresholds: None,
+    }));
     reader.show(Some(native_field("ghbd", "")));
     core.strokes = keys("ghbd");
     core.source_group = 0;
@@ -1912,6 +1919,78 @@ fn early_switch_executes_on_rollover_and_waits_for_a_field_behind() {
     assert!(!core.strokes.is_empty());
 
     core.backend = base_backend;
+    bundle.give_back(session);
+    bundle.clean();
+}
+
+/// Prefix schema 5 supports two-letter prefixes when configured, while older schemas keep their four-letter floor and
+/// the fallback without context keeps its three-letter floor.
+#[test]
+fn early_switch_v5_supports_two_letter_prefixes_and_clamps_legacy_models() {
+    let mut bundle = Bundle::load(None);
+    let mut session = session(&mut bundle);
+    let app = session.core.backend.active_application();
+    let native_field = |before: &str, after: &str| {
+        let mut snap = field(before, after);
+        snap.application.clone_from(&app);
+        "accessibility".clone_into(&mut snap.source);
+        snap
+    };
+    let reader = Fixed::new("", "");
+    session.core.context_policy.reader = Some(reader.clone());
+    let core = &mut session.core;
+    set(core, "detection.early_switch", true.into());
+    set(core, "detection.early_switch_min_length", 2.into());
+    set(core, "detection.context_read_field", true.into());
+
+    // Legacy v2 model clamps to 4 characters even when early_switch_min_length is 2.
+    let v2 = ks_context::prefix_model::PrefixModel {
+        weights: ks_context::flat_table::WeightTable::from_entries(vec![("bias", [0.0, 9.0, 0.0, 0.0])]),
+        version: "prefix-v2-000000000000".to_owned(),
+        conversion_threshold: 0.99,
+    };
+    core.prefix_model = Some(Arc::new(ks_context::VersionedPrefixModel {
+        model: v2,
+        feature_version: 2,
+        thresholds: None,
+        lexicon: None,
+        minimum_characters: None,
+        length_thresholds: None,
+    }));
+    reader.show(Some(native_field("ghb", "")));
+    core.strokes = keys("ghb");
+    core.source_group = 0;
+    core.maybe_early_switch().expect("ok");
+    assert!(core.pending.is_none(), "legacy v2 must clamp to 4 letters");
+
+    // Prefix schema 5 with minimum_characters=2 schedules on 2 letters.
+    let v5 = ks_context::prefix_model::PrefixModel {
+        weights: ks_context::flat_table::WeightTable::from_entries(vec![("bias", [0.0, 9.0, 0.0, 0.0])]),
+        version: "prefix-v5-000000000000".to_owned(),
+        conversion_threshold: 0.999,
+    };
+    core.prefix_model = Some(Arc::new(ks_context::VersionedPrefixModel {
+        model: v5,
+        feature_version: 5,
+        thresholds: Some([0.999, 0.999]),
+        lexicon: Some(ks_lang::early_switch::PrefixLexicon::Held),
+        minimum_characters: Some(2),
+        length_thresholds: Some([[0.99, 0.99], [0.99, 0.99], [0.99, 0.99]]),
+    }));
+    reader.show(Some(native_field(",s", "")));
+    core.strokes = keys(",s");
+    core.source_group = 0;
+    core.maybe_early_switch().expect("ok");
+    assert!(core.pending.is_some(), "v5 schedules early switch at 2 letters");
+    core.pending = None;
+    core.pending_trigger_keycode = -1;
+
+    // Fallback (context_aware = false) keeps minimum length floor at 3.
+    set(core, "detection.context_aware", false.into());
+    core.strokes = keys(",s");
+    core.maybe_early_switch().expect("ok");
+    assert!(core.pending.is_none());
+
     bundle.give_back(session);
     bundle.clean();
 }

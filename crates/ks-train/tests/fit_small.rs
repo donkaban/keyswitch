@@ -108,14 +108,14 @@ fn carried_without(run: &Run, heads: &[&str]) -> PathBuf {
 #[test]
 fn heads_are_fitted_onto_a_base_that_lacks_them() {
     let run = prepared("heads");
-    let carried = carried_without(&run, &["letter", "term"]);
+    let carried = carried_without(&run, &["abbreviation", "term"]);
     let mut options = recipe();
     let base = &mut options["frozen_base"];
     let (labels, alone) = (base["labels"].clone(), base["carried"].clone());
     *base = base_of(&carried);
     base["labels"] = labels;
     base["carried"] = alone;
-    base["heads"] = json!({"letter": {"maximum_features": 300}, "term": {"maximum_features": 300}});
+    base["heads"] = json!({"abbreviation": {"maximum_features": 300}, "term": {"maximum_features": 300}});
     options["term_curriculum"]["item_modulus"] = json!(1);
     let answer = fitted(&run, "heads", &options);
     let text = said(&answer);
@@ -125,7 +125,7 @@ fn heads_are_fitted_onto_a_base_that_lacks_them() {
     again["frozen_base"]["heads"] = json!({"brief": {"maximum_features": 300}});
     refused(&fitted(&run, "heads-again", &again), "frozen with it");
     let mut missing = options.clone();
-    missing["frozen_base"]["carried"] = json!({"letter": {}});
+    missing["frozen_base"]["carried"] = json!({"abbreviation": {}});
     refused(&fitted(&run, "heads-missing", &missing), "no weights for");
     let mut unknown = options.clone();
     unknown["frozen_base"]["heads"] = json!({"nothing": {"maximum_features": 1}});

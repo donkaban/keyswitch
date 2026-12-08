@@ -146,6 +146,7 @@ impl EngineCore {
         let waiting = self.context_waiting.take();
         let provisional = self.provisional.take();
         let paused = self.paused_conversion.take();
+        let mut pending_sign = self.pending_boundary_sign.take();
         let mut kept = std::mem::take(&mut self.kept);
         if should_analyze && !excluded {
             let inside = if protected_part.is_some() || !trailing.is_empty() || head != 0 || !signs.is_empty() {
@@ -187,12 +188,35 @@ impl EngineCore {
             }
             if protected_part.is_none()
                 && inside.is_none()
-                && trailing.is_empty()
                 && head == 0
                 && signs.is_empty()
                 && let Some(origin) = early_switch_origin
             {
-                decided = self.settle_early_switch(decided, &strokes, source_group, origin, &application, trigger, &boundary.character)?;
+                if trailing.is_empty() {
+                    decided = self.settle_early_switch(decided, &strokes, source_group, origin, &application, trigger, &boundary.character)?;
+                } else if !decided.should_convert {
+                    // A false early switch turns a trailing layout-letter key (`б`, `ю`, `ж`, `э`, `х`, `ъ`) into
+                    // punctuation that `completed_word` splits into `trailing`: re-join and ask `settle_early_switch`
+                    // when the full origin reading is a known word of the origin layout.
+                    let whole_strokes = strokes_of(&[&strokes, &trailing]);
+                    let typed_whole = text_for_group(&whole_strokes, origin);
+                    if self.model(origin).score(&typed_whole).known {
+                        let whole_original = text_for_group(&whole_strokes, source_group);
+                        let shown_whole = DetectionDecision {
+                            source_score: self.model(source_group).score(&whole_original),
+                            original: whole_original,
+                            ..decided.clone()
+                        };
+                        let settled = self.settle_early_switch(shown_whole, &whole_strokes, source_group, origin, &application, trigger, &boundary.character)?;
+                        if settled.should_convert {
+                            strokes = whole_strokes;
+                            trailing.clear();
+                            original = text_for_group(&strokes, source_group);
+                            alternatives = self.alternatives_of(&strokes, source_group);
+                            decided = settled;
+                        }
+                    }
+                }
             }
             // The layout an early switch left while the token was typed, when the part after its sign converts back to it.
             let mut begun_in: Option<i64> = None;
@@ -304,6 +328,11 @@ impl EngineCore {
                 let taken = self.take_along(&kept, &base, pystr::len(&original), &application, true)?;
                 if taken.mode == "context_phrase" {
                     joint = Some((taken, neighbour.clone()));
+                } else if let Some(signed) = self.boundary_sign_after_early(
+                    pending_sign.as_ref(), &strokes, boundary, &original, origin, source_group, decided.confidence, &application,
+                ) {
+                    pending_sign = None;
+                    joint = Some((signed, neighbour.clone()));
                 }
             }
             if !trailing.is_empty() || head != 0 {
@@ -319,6 +348,7 @@ impl EngineCore {
                 || inside.is_some()
                 || self.insertion.as_ref().is_some_and(InsertionPoint::inside_word));
             if let Some((plan, found)) = joint {
+                let plan = self.attach_boundary_sign(pending_sign.as_ref(), &plan);
                 self.pending = Some(Self::replay_sign_with_word(&plan, &opened));
                 self.learning_prompt_after = None;
                 self.pending_trigger_keycode = i64::from(boundary.keycode);
@@ -381,7 +411,8 @@ impl EngineCore {
                     // Converted with Shift held one letter too long: the case is fixed in the same injection (`VFibyf`
                     // is `Машина`). A word that waits for its neighbour may yet be taken back with it, as typed.
                     let pending = self.pending.clone().expect("just set");
-                    self.pending = Some(self.fix_converted_capitals(&pending));
+                    let fixed = self.fix_converted_capitals(&pending);
+                    self.pending = Some(self.attach_boundary_sign(pending_sign.as_ref(), &fixed));
                 }
             } else {
                 if let Some(alone) = alone.clone() {
@@ -392,11 +423,15 @@ impl EngineCore {
                 }
                 let remembered = strokes_of(&[&typed[..head], &strokes, &signs]);
                 self.remember_context(&application, source_group, &remembered);
-                // A token whose head converted alone is settled: no next word takes it back or along as it was typed, which
-                // its keys no longer show.
-                let waits = !head_alone && self.start_context_wait(&plan, &decided, boundary, &trailing, head, false);
-                let typo = if waits || alone.is_some() || !plain {
+                // Check Russian shifted-space and typo fixes before starting a context wait: a clear Russian slip
+                // (`ен` -> `не`, `ест ьвремя` -> `есть время`) already proves the word belongs in Russian, whereas
+                // words whose other reading is real English (`ша` -> `if`, `ыв` -> `sd`) are rejected by the typo
+                // corrector and proceed to `start_context_wait` normally.
+                let typo = if head_alone || alone.is_some() || !plain {
                     None
+                } else if let Some(shifted) = self.shifted_space_plan(&kept, &strokes, boundary, source_group, &application)? {
+                    kept.clear();
+                    Some(shifted)
                 } else {
                     let base = Arc::new(CorrectionPlan {
                         context_field: self.context_field_id(),
@@ -405,6 +440,9 @@ impl EngineCore {
                     self.typo_plan(&base, &strokes)?
                 };
                 let has_typo = typo.is_some();
+                // A token whose head converted alone or whose typo was fixed is settled: no next word takes it
+                // back or along as it was typed, which its keys no longer show.
+                let waits = !head_alone && !has_typo && self.start_context_wait(&plan, &decided, boundary, &trailing, head, false);
                 if let Some(typo) = typo {
                     // Kept as typed and misspelt: the word is settled in its own language, so no later word takes
                     // it along or back (it is no kept word and no provisional one).
@@ -586,6 +624,27 @@ impl EngineCore {
             self.pending = Some(self.mention_write_back(shown, word, &trailing, (!boundary.deferred).then(|| boundary.clone()), &application));
             self.learning_prompt_after = None;
             self.pending_trigger_keycode = i64::from(boundary.keycode);
+        }
+        if enabled
+            && trigger_enabled
+            && !excluded
+            && !caret_unknown
+            && self.pending.is_none()
+            && self.context_waiting.is_none()
+            && head == 0
+            && trailing.is_empty()
+            && signs.is_empty()
+            && !self.insertion.as_ref().is_some_and(InsertionPoint::inside_word)
+        {
+            self.record_boundary_sign(&strokes, boundary, source_group, &application);
+        }
+        if self.pending_boundary_sign.is_none()
+            && self.pending.is_none()
+            && (self.context_waiting.is_some() || !self.kept.is_empty())
+            && let Some(sign) = pending_sign.filter(|sign| sign.space.is_some() && sign.source_group == source_group)
+        {
+            // Keep the remembered boundary sign across waiting/kept words (`docker? f gjnjv ` -> `docker, а потом `).
+            self.pending_boundary_sign = Some(sign);
         }
         self.settle_erased_typo(&strokes);
         self.end_corrected_word(&typed, trailing.len());

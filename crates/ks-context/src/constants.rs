@@ -179,6 +179,28 @@ pub const LETTER_FEATURE_PREFIX: &str = "letter|";
 // the last of them (context_action_features.counted_neighbour).
 pub const NEIGHBOUR_HYPHENS: [char; 3] = ['-', '‐', '‑'];
 
+// Punctuation allowed inside a numeric or version token between a Latin name and a one-letter word (`glm 5.4`,
+// `ubuntu 18.04.2`, `python 3.12-1`, `v 2_0`).
+pub const LETTER_VERSION_SIGNS: &str = ".-_";
+
+// Sentence-ending punctuation that closes the preceding phrase before a Latin term or version token.
+pub const LETTER_SENTENCE_END_SIGNS: [char; 4] = ['.', '!', '?', '…'];
+
+// Maximum value emitted for the single-letter head's preceding Latin/version span length bucket.
+pub const LETTER_SPAN_LEN_CAP: usize = 4;
+
+// Minimum English prose count for a token with `english > latin` to mark a Latin span or following word as English prose.
+pub const LETTER_PROSE_MIN_COUNT: u64 = 32;
+
+// Standard one-letter words of English prose (folded to lower case).
+pub const LETTER_ENGLISH_WORDS: [&str; 2] = ["a", "i"];
+
+// Binary-order threshold that separates strong from mild English-vs-Latin dominance in the single-letter head.
+pub const LETTER_DOMINANCE_HIGH: i64 = 4;
+
+// Maximum letter length bucket emitted for the previous and next words in the single-letter head.
+pub const LETTER_WORD_LEN_CAP: usize = 3;
+
 // A Cyrillic abbreviation in capitals that Russian technical text uses and the lexicon does not hold, whose Latin
 // reading is letters too, after text with more Cyrillic letters than Latin ones has evidence of its own under this
 // prefix: the abbreviation head (context_action_features.abbreviation_question), fitted onto a frozen model, answers
@@ -647,6 +669,44 @@ pub const PREFIX_ORTHO_LENGTH_BUCKETS: [usize; 4] = [3, 4, 5, 6];
 // the start of the typed keys (crates/ks-context/src/prefix_schema.rs, prefix_terms.rs).
 pub const TERMS_PREFIX_FEATURE_VERSION: usize = 4;
 
+// Schema five: schema four extended to 2–12-letter prefixes with dedicated length-2 orthotactic buckets, 2-letter term
+// lookups, length-conditioned completion/frequency steps and leading-sign indicators.
+pub const EARLY_PREFIX_FEATURE_VERSION: usize = 5;
+
+// Lowest prefix length an artifact without `minimum_prefix_characters` handles (schemas one through four).
+pub const DEFAULT_PREFIX_MIN_CHARACTERS: usize = 4;
+
+// Lowest prefix length an artifact declaring `minimum_prefix_characters` may request.
+pub const PREFIX_MIN_SUPPORTED_CHARACTERS: usize = 2;
+
+// Length buckets of schema five's orthotactic and completion-step evidence.
+pub const PREFIX_V5_ORTHO_LENGTH_BUCKETS: [usize; 5] = [2, 3, 4, 5, 6];
+
+// Fewest letters of a reading schema five looks up in the term lists (`js`, `py`, `go`, `sh`, `db`, `ip`).
+pub const PREFIX_V5_TERM_MIN_CHARACTERS: usize = 2;
+
+// Number of per-length conversion threshold buckets: length 2, length 3, and length 4+.
+pub const PREFIX_LENGTH_THRESHOLD_BUCKETS: usize = 3;
+
+// Completion-count step upper bounds for schema five's length-conditioned lexicon evidence.
+pub const PREFIX_V5_COMPLETION_BOUNDS: [i64; 6] = [0, 1, 2, 5, 15, 50];
+
+// Maximum frequency step cap (`floor(ln(1 + max_freq))`) for schema five (`en_US.lm` peaks near 18.2, `ru_RU.lm` near 14.8).
+pub const PREFIX_V5_FREQUENCY_MAX_STEP: i64 = 18;
+
+// Stride (in natural-log steps) and symmetric cap for schema five's relative target-minus-source frequency difference.
+pub const PREFIX_V5_FREQ_DIFF_STRIDE: i64 = 2;
+pub const PREFIX_V5_FREQ_DIFF_MAX_STEP: i64 = 8;
+
+// Upper count bounds separating schema five's term rarity tiers (`unattested`: 0, `rare`: 1..=10, `medium`: 11..=200,
+// `common`: 201..=2000, `very_common`: > 2000).
+pub const PREFIX_V5_TERM_RARE_MAX: u64 = 10;
+pub const PREFIX_V5_TERM_MEDIUM_MAX: u64 = 200;
+pub const PREFIX_V5_TERM_COMMON_MAX: u64 = 2_000;
+
+// Maximum frequency at or below which a lexicon continuation carries only a supplement/stem floor.
+pub const PREFIX_V5_LOW_FREQUENCY_FLOOR: i64 = 1;
+
 // The first schema whose prefix index holds every word of the language model, the supplement's among them, in the program
 // as in its training (`VersionedPrefixModel::prefix_lexicon`); older ones run without the supplement, as users know them.
 pub const SUPPLEMENTED_PREFIX_FEATURE_VERSION: usize = 4;
@@ -671,7 +731,12 @@ pub const PREFIX_HEAD_MAX_LENGTH_BUCKET: usize = 6;
 pub const PREFIX_TAIL_MAX_LENGTH_BUCKET: usize = 4;
 
 // Lowest conversion threshold a prefix model artifact may carry.
+// Fewest probability points a prefix model's conversion threshold may ask for (schemas 1–4 and scalar `conversion_threshold`).
 pub const MIN_PREFIX_CONVERSION_THRESHOLD: f64 = 0.985;
+
+// Lowest per-length mid-word threshold allowed in schema five's `length_conversion_thresholds`, where every early switch is
+// still verified against the full-word context model at Space/Enter (`settle_early_switch`).
+pub const MIN_EARLY_PREFIX_LENGTH_THRESHOLD: f64 = 0.85;
 
 pub const MAX_PREFIX_WEIGHTS: usize = 10000;
 
@@ -885,6 +950,52 @@ pub const TYPO_WRITTEN_MIN_COUNT: usize = 10;
 
 // The section of the written list that counts the words of each language's text.
 pub const TYPO_WRITTEN_SECTIONS: &[(&str, &str)] = &[("en_US", "english"), ("ru_RU", "russian")];
+
+// Locale handled by the short-word Russian and shifted-space typo checks.
+pub const TYPO_RUSSIAN_LOCALE: &str = "ru_RU";
+
+// Fewest letters for a pure adjacent-letter transposition in Russian (`ен` -> `не`, `тчо` -> `что`).
+pub const TYPO_SHORT_TRANSPOSITION_MIN_LETTERS: usize = 2;
+
+// Most written-corpus occurrences a short (2-4 letter) typed Russian token may have and still be corrected
+// as a transposition (`ен` occurs 26 times vs `не` 1,301,777 times; slang `чот` occurs 49 times and stays).
+pub const TYPO_SHORT_TRANSPOSITION_MAX_TYPED_WRITTEN: u64 = 30;
+
+// Fewest written-corpus occurrences a 2-3 letter target word of a Russian transposition must have (`не`, `что`, `ты`).
+pub const TYPO_SHORT_TRANSPOSITION_MIN_WRITTEN: u64 = 10_000;
+
+// Minimum ratio `written(candidate) / written(typed)` when a short (2-4 letter) Russian typed form has
+// a non-zero count in the written table (`не / ен` = 50,068x, `если / елси` = 12,052x).
+pub const TYPO_SHORT_TRANSPOSITION_TYPED_RATIO: u64 = 10_000;
+
+// Minimum noisy-channel ratio of a short Russian candidate over all competing one-edit written words combined.
+pub const TYPO_SHORT_RIVAL_RATIO: f64 = 10.0;
+
+// Fewest letters for a Russian single missing-letter (insertion) typo below `TYPO_MIN_LETTERS` (`бдут` -> `будут`).
+pub const TYPO_FOUR_LETTER_MIN_LETTERS: usize = 4;
+
+// Fewest written-corpus occurrences a 4-letter Russian transposition or 4-letter missing-letter target must have.
+pub const TYPO_FOUR_LETTER_MIN_WRITTEN: u64 = 5_000;
+
+// Minimum stored subtitle weight (`round(ln(2000) * 8) = 61`) for 4-letter and 5-letter targets of short Russian
+// corrections: blocks domain-skewed words rare in general prose (`окда` vs `кода`, weight 54).
+pub const TYPO_SHORT_FOUR_LETTER_SUB_MIN_WEIGHT: i64 = 61;
+
+// Minimum Latin term-table count for the English reading of a short Russian word to block short transposition
+// (`sd` = 263 blocks `ыв` -> `вы`; `ty` = 30 does not block `ен` -> `не`).
+pub const TYPO_SHORT_OTHER_LATIN_MIN_COUNT: u64 = 100;
+
+// Fewest letters each resulting word of a shifted-space correction (`ест ьвремя` -> `есть время`) must have.
+pub const TYPO_SHIFTED_SPACE_MIN_WORD_LETTERS: usize = 2;
+
+// Minimum stored subtitle weight (`round(ln(50) * 8) = 31`) for 4+ letter words produced by a shifted-space fix.
+pub const TYPO_SHIFTED_SPACE_MIN_WEIGHT: i64 = 31;
+
+// Fewest written-corpus occurrences each resulting word of a shifted-space correction must have.
+pub const TYPO_SHIFTED_SPACE_WRITTEN_MIN_COUNT: u64 = 100;
+
+// Most written-corpus occurrences the second fragment may have in a late-space split (`естьв ремя` -> `есть время`).
+pub const TYPO_SHIFTED_SPACE_RARE_WRITTEN_MAX: u64 = 20;
 
 // Natural logarithms of the probability of one particular slip (the noisy channel), by the operation that undoes it.
 // Only their differences change a decision. Tuned on the tuning half of the synthetic development typos of

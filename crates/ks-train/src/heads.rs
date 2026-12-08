@@ -47,7 +47,8 @@ pub const HEAD_PREFIXES: [(&str, &str); 27] = [
 
 /// The heads whose own frames of DEVELOPMENT choose their epoch, by feature prefix: the name their epoch goes by in the
 /// seal and the recipe's key of their curriculum.
-pub const OWN_EPOCH_HEADS: [(&str, &str, &str); 20] = [
+pub const OWN_EPOCH_HEADS: [(&str, &str, &str); 21] = [
+    (LETTER_FEATURE_PREFIX, "letter", "letter_curriculum"),
     (JOINED_FEATURE_PREFIX, "joined", "joined_token_curriculum"),
     (TERM_FEATURE_PREFIX, "term", "term_curriculum"),
     (BRIEF_FEATURE_PREFIX, "brief", "brief_curriculum"),
@@ -81,6 +82,7 @@ pub fn own_curriculum(tools: &Tools, label: &str, split: &str, source_rows: &[Co
     let Some(options) = recipe.get(key) else { return Ok(absent()) };
     let t = &tools.tables;
     match label {
+        "letter" => curricula::letter_head_curriculum(tools, split, source_rows, options),
         "joined" => Ok(curricula::joined_token_curriculum(tools, split, source_rows, options)),
         "term" => Ok(curricula::term_curriculum(tools, split, source_rows, options)),
         "brief" => Ok(curricula::brief_curriculum(tools, split, options)),

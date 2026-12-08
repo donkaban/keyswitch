@@ -6,7 +6,7 @@ use crate::constants::{
     WORD_QUOTES,
 };
 use crate::context_action_features::{
-    alnum_question, cyrletter_question, digit_dot_question, letter_question, resume_question, unknown_question, variable_question, FeatureError,
+    alnum_question, cyrletter_question, digit_dot_question, unknown_question, variable_question, FeatureError,
 };
 use crate::context_model::{one_typo_from_word, term_bucket, AfterOrigin, BeforeOrigin, ContextAction, ContextEvidence, ContextModel, ContextPrediction, TermTables};
 use crate::input_context::{Clock, FieldContext, FieldReader, InputContext};
@@ -708,10 +708,10 @@ impl ContextPolicy {
             baseline.reason = PAUSE_WORD_START_REASON.to_string();
         }
         let tables = self.tables();
-        let learned = (model.answers_letters && letter_question(&baseline.original, alternative, &field.before))
+        let learned = (model.answers_letters && model.asks_letter(&baseline.original, alternative, &field.before))
             || (model.answers_variables && variable_question(&baseline.original, alternative, &field.before, trigger))
             || (model.answers_alnum && alnum_question(&baseline.original, alternative, &field.before, tables)?)
-            || (model.answers_resume && resume_question(&baseline.original, alternative, &field.before, &field.after, options.after_origin))
+            || (model.answers_resume && model.asks_resume(&baseline.original, alternative, &field.before, &field.after, options.after_origin))
             || (model.answers_cyrletter && cyrletter_question(&baseline.original, alternative, &field.before, trigger))
             || (model.answers_digit_dot && digit_dot_question(&baseline.original, alternative, trigger));
         let action_model = model.feature_version == ACTION_MODEL;

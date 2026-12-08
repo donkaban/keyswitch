@@ -1422,8 +1422,10 @@ mod tests {
         // The receipt of the current version names what its gates count by.
         let receipt = &protocol_set(&protocols, SEQUENCE_PROTOCOL_VERSION).expect("the current version")["receipt"];
         assert_eq!((receipt["early_by_key"].as_u64(), receipt["false_early_allowance"].as_i64()), (Some(EARLY_BY_KEY.to::<u64>()), Some(FALSE_EARLY_ALLOWANCE)));
-        // The key the gate counts by is the first one the engine's early switch can come at.
-        assert!((f64::from(u32::try_from(EARLY_BY_KEY).expect("a small number")) - ks_engine::constants::DEFAULT_EARLY_SWITCH_MIN_LENGTH).abs() < 0.5);
+        // Protocol 6 counts every early switch arriving by the legacy prefix floor (`PREFIX_MIN_CHARACTERS`);
+        // schema 5 can switch earlier from `DEFAULT_EARLY_SWITCH_MIN_LENGTH` and still counts within `<= EARLY_BY_KEY`.
+        assert_eq!(EARLY_BY_KEY, ks_engine::constants::PREFIX_MIN_CHARACTERS);
+        assert!(f64::from(u32::try_from(EARLY_BY_KEY).expect("a small number")) >= ks_engine::constants::DEFAULT_EARLY_SWITCH_MIN_LENGTH);
         // A block that names another version than the one it stands under, and one whose words changed after their audit.
         let current = SEQUENCE_PROTOCOL_VERSION.to_string();
         let mut moved = protocols.clone();

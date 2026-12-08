@@ -4,7 +4,7 @@
 //! name set twice keeps its first place, as in a Python `dict`. `FeatureMap` is an `IndexMap` for that.
 
 use ks_cast::To as _;
-use crate::constants::{ACTION_FEATURE_BEFORE_CONTEXT_CHARACTERS, ACTION_FEATURE_NGRAM_ORDERS, ACTION_FEATURE_CHARACTER_WEIGHT_CAP, ACTION_FEATURE_WORD_SCORE_BOUND, ACTION_FEATURE_RAW_NGRAM_SCORE_BOUND, ACTION_FEATURE_FREQUENCY_CAP, ACTION_FEATURE_AFTER_CONTEXT_CHARACTERS, ACTION_FEATURE_CAPITALS_MIN_LETTERS, KEPT_CONTEXT_WORD_MAX_CHARACTERS, PLANNED_CONTEXT_AFTER_MAX_CHARACTERS, PLANNED_CONTEXT_WORD_MAX_CHARACTERS, ACTION_FEATURE_LENGTH_BUCKET_MAX_CHARACTERS, ACTION_FEATURE_FIELD_LABEL_MAX_CHARACTERS, ACTION_FEATURE_WORD_MAX_CHARACTERS, ACTION_FEATURE_NEIGHBOUR_WORD_COUNT, ACTION_FEATURE_NEIGHBOUR_WORD_MAX_CHARACTERS, ACTION_FEATURE_WHITESPACE_MAX_CHARACTERS, ACTION_FEATURE_SHORT_TEXT_CHARACTERS, ACTION_FEATURE_APPLICATION_NAME_CHARACTERS, ACTION_FEATURE_APPLICATION_TOKEN_COUNT, ACTION_FEATURE_ORTHO_SCORE_BOUND, KEPT_FEATURE_PREFIX, LETTER_FEATURE_PREFIX, NEIGHBOUR_HYPHENS, CAPITALS_FEATURE_PREFIX, ALONE_FEATURE_PREFIX, START_FEATURE_PREFIX, ABBREVIATION_FEATURE_PREFIX, UNKNOWN_FEATURE_PREFIX, JOINED_FEATURE_PREFIX, CAPITALS_HEAD_MIN_LETTERS, CAPITALS_HEAD_MAX_LETTERS, ALONE_COUNT_RATIO_BOUND, ABBREVIATION_NON_INITIAL_LETTERS, LATIN_ABBREVIATION_FEATURE_PREFIX, ALONE_HEAD_LETTERS, START_HEAD_MIN_LETTERS, START_DELTA_BAND_WIDTH, START_DELTA_BANDS, RESUME_LEADING_SIGNS, OPENING_SHORT_MAX_LETTERS, RESUME_FEATURE_PREFIX, UNKNOWN_HEAD_MIN_CHARACTERS, UNKNOWN_HEAD_SIGN_KEY_LETTERS, TERM_HEAD_MIN_LETTERS, TERM_HEAD_TRAILING_SIGNS, TERM_HEAD_LEADING_SIGN, TERM_HEAD_MIN_LATIN_BUCKET, TERM_FEATURE_PREFIX, TERM_HEAD_ENDING_LETTERS, TERM_HEAD_ENDING_BUCKET_MAX, TERM_FRAGMENT_MIN_ENDING_BUCKET, FIRST_FEATURE_PREFIX, VARIABLE_HEAD_TRIGGERS, VARIABLE_CODE_CONTEXT_CHARACTERS, VARIABLE_CODE_SIGNS, VARIABLE_FEATURE_PREFIX, CYRLETTER_HEAD_TRIGGERS, CYRLETTER_FEATURE_PREFIX, DIGIT_DOT_HEAD_TRIGGERS, DIGIT_DOT_SIGN_LETTERS, DIGIT_DOT_SIGNS, DIGIT_DOT_FEATURE_PREFIX, QUOTE_HEAD_TRIGGERS, QUOTE_HEAD_SIGNS, QUOTE_FEATURE_PREFIX, DASH_HEAD_TRIGGERS, DASH_HEAD_MAX_DASHES, DASH_FEATURE_PREFIX, SIGN_DASH, SIGN_TOKEN_MAX_CHARACTERS, SIGN_OPERATOR_SIGNS, SIGN_FEATURE_PREFIX, DOTTED_PART_MAX_LETTERS, DOTTED_FEATURE_PREFIX, ALNUM_HEAD_MAX_CHARACTERS, ALNUM_SHAPE_MAX_RUNS, ALNUM_RUN_LENGTH_MAX, ALNUM_RATIO_BOUND, ALNUM_FEATURE_PREFIX, BRIEF_HEAD_LETTERS, BRIEF_SETTLED_MIN_COUNT, BRIEF_SETTLED_OTHER_MAXIMUM, BRIEF_SETTLED_DOMINANCE, BRIEF_KNOWN_MIN_COUNT, BRIEF_KNOWN_DOMINANCE, KNOWN_REPLY_FEATURE_PREFIX, BRIEF_RATIO_BOUND, BRIEF_FEATURE_PREFIX, HYPOTHESIS_MAGNITUDE_MAX, HYPOTHESIS_RATIO_BOUND, HYPOTHESIS_FEATURE_PREFIX, SHORT_HEAD_LETTERS, SHORT_HEAD_MIN_RUSSIAN_BUCKET, SHORT_HEAD_MAX_LATIN_BUCKET, SHORT_MAGNITUDE_MAX, SHORT_RATIO_BOUND, SHORT_FEATURE_PREFIX, SLIP_HEAD_MIN_LETTERS, SLIP_HEAD_MAX_LATIN_BUCKET, SLIP_PROBABILITY_BANDS, SLIP_ORTHO_BAND_WIDTH, SLIP_ORTHO_BANDS, SLIP_BEFORE_MAGNITUDE_STEP, SLIP_FEATURE_PREFIX, UPPER_FEATURE_PREFIX, UPPER_HEAD_MIN_LETTERS, UPPER_HEAD_MAX_LETTERS, UPPER_MAGNITUDE_MAX, UPPER_RATIO_BOUND, UPPER_ALIVE_MIN_CAPITALS, UPPER_ALIVE_MAX_ORDERS, UPPER_WORD_MIN_PROSE, COMMON_FEATURE_PREFIX, COMMON_HEAD_TRIGGERS, COMMON_HEAD_MIN_FOLLOWING_LEAN, FEEL_FEATURE_PREFIX, FEEL_DECISIVE_GAP, FEEL_GAP_BAND_WIDTH, FEEL_GAP_BANDS, FEEL_TYPED_BAND_WIDTH, FEEL_TYPED_BANDS};
+use crate::constants::{ACTION_FEATURE_BEFORE_CONTEXT_CHARACTERS, ACTION_FEATURE_NGRAM_ORDERS, ACTION_FEATURE_CHARACTER_WEIGHT_CAP, ACTION_FEATURE_WORD_SCORE_BOUND, ACTION_FEATURE_RAW_NGRAM_SCORE_BOUND, ACTION_FEATURE_FREQUENCY_CAP, ACTION_FEATURE_AFTER_CONTEXT_CHARACTERS, ACTION_FEATURE_CAPITALS_MIN_LETTERS, KEPT_CONTEXT_WORD_MAX_CHARACTERS, PLANNED_CONTEXT_AFTER_MAX_CHARACTERS, PLANNED_CONTEXT_WORD_MAX_CHARACTERS, ACTION_FEATURE_LENGTH_BUCKET_MAX_CHARACTERS, ACTION_FEATURE_FIELD_LABEL_MAX_CHARACTERS, ACTION_FEATURE_WORD_MAX_CHARACTERS, ACTION_FEATURE_NEIGHBOUR_WORD_COUNT, ACTION_FEATURE_NEIGHBOUR_WORD_MAX_CHARACTERS, ACTION_FEATURE_WHITESPACE_MAX_CHARACTERS, ACTION_FEATURE_SHORT_TEXT_CHARACTERS, ACTION_FEATURE_APPLICATION_NAME_CHARACTERS, ACTION_FEATURE_APPLICATION_TOKEN_COUNT, ACTION_FEATURE_ORTHO_SCORE_BOUND, KEPT_FEATURE_PREFIX, LETTER_FEATURE_PREFIX, NEIGHBOUR_HYPHENS, LETTER_VERSION_SIGNS, LETTER_SENTENCE_END_SIGNS, LETTER_SPAN_LEN_CAP, LETTER_PROSE_MIN_COUNT, LETTER_ENGLISH_WORDS, LETTER_DOMINANCE_HIGH, LETTER_WORD_LEN_CAP, CAPITALS_FEATURE_PREFIX, ALONE_FEATURE_PREFIX, START_FEATURE_PREFIX, ABBREVIATION_FEATURE_PREFIX, UNKNOWN_FEATURE_PREFIX, JOINED_FEATURE_PREFIX, CAPITALS_HEAD_MIN_LETTERS, CAPITALS_HEAD_MAX_LETTERS, ALONE_COUNT_RATIO_BOUND, ABBREVIATION_NON_INITIAL_LETTERS, LATIN_ABBREVIATION_FEATURE_PREFIX, ALONE_HEAD_LETTERS, START_HEAD_MIN_LETTERS, START_DELTA_BAND_WIDTH, START_DELTA_BANDS, RESUME_LEADING_SIGNS, OPENING_SHORT_MAX_LETTERS, RESUME_FEATURE_PREFIX, UNKNOWN_HEAD_MIN_CHARACTERS, UNKNOWN_HEAD_SIGN_KEY_LETTERS, TERM_HEAD_MIN_LETTERS, TERM_HEAD_TRAILING_SIGNS, TERM_HEAD_LEADING_SIGN, TERM_HEAD_MIN_LATIN_BUCKET, TERM_FEATURE_PREFIX, TERM_HEAD_ENDING_LETTERS, TERM_HEAD_ENDING_BUCKET_MAX, TERM_FRAGMENT_MIN_ENDING_BUCKET, FIRST_FEATURE_PREFIX, VARIABLE_HEAD_TRIGGERS, VARIABLE_CODE_CONTEXT_CHARACTERS, VARIABLE_CODE_SIGNS, VARIABLE_FEATURE_PREFIX, CYRLETTER_HEAD_TRIGGERS, CYRLETTER_FEATURE_PREFIX, DIGIT_DOT_HEAD_TRIGGERS, DIGIT_DOT_SIGN_LETTERS, DIGIT_DOT_SIGNS, DIGIT_DOT_FEATURE_PREFIX, QUOTE_HEAD_TRIGGERS, QUOTE_HEAD_SIGNS, QUOTE_FEATURE_PREFIX, DASH_HEAD_TRIGGERS, DASH_HEAD_MAX_DASHES, DASH_FEATURE_PREFIX, SIGN_DASH, SIGN_TOKEN_MAX_CHARACTERS, SIGN_OPERATOR_SIGNS, SIGN_FEATURE_PREFIX, DOTTED_PART_MAX_LETTERS, DOTTED_FEATURE_PREFIX, ALNUM_HEAD_MAX_CHARACTERS, ALNUM_SHAPE_MAX_RUNS, ALNUM_RUN_LENGTH_MAX, ALNUM_RATIO_BOUND, ALNUM_FEATURE_PREFIX, BRIEF_HEAD_LETTERS, BRIEF_SETTLED_MIN_COUNT, BRIEF_SETTLED_OTHER_MAXIMUM, BRIEF_SETTLED_DOMINANCE, BRIEF_KNOWN_MIN_COUNT, BRIEF_KNOWN_DOMINANCE, KNOWN_REPLY_FEATURE_PREFIX, BRIEF_RATIO_BOUND, BRIEF_FEATURE_PREFIX, HYPOTHESIS_MAGNITUDE_MAX, HYPOTHESIS_RATIO_BOUND, HYPOTHESIS_FEATURE_PREFIX, SHORT_HEAD_LETTERS, SHORT_HEAD_MIN_RUSSIAN_BUCKET, SHORT_HEAD_MAX_LATIN_BUCKET, SHORT_MAGNITUDE_MAX, SHORT_RATIO_BOUND, SHORT_FEATURE_PREFIX, SLIP_HEAD_MIN_LETTERS, SLIP_HEAD_MAX_LATIN_BUCKET, SLIP_PROBABILITY_BANDS, SLIP_ORTHO_BAND_WIDTH, SLIP_ORTHO_BANDS, SLIP_BEFORE_MAGNITUDE_STEP, SLIP_FEATURE_PREFIX, UPPER_FEATURE_PREFIX, UPPER_HEAD_MIN_LETTERS, UPPER_HEAD_MAX_LETTERS, UPPER_MAGNITUDE_MAX, UPPER_RATIO_BOUND, UPPER_ALIVE_MIN_CAPITALS, UPPER_ALIVE_MAX_ORDERS, UPPER_WORD_MIN_PROSE, COMMON_FEATURE_PREFIX, COMMON_HEAD_TRIGGERS, COMMON_HEAD_MIN_FOLLOWING_LEAN, FEEL_FEATURE_PREFIX, FEEL_DECISIVE_GAP, FEEL_GAP_BAND_WIDTH, FEEL_GAP_BANDS, FEEL_TYPED_BAND_WIDTH, FEEL_TYPED_BANDS};
 use crate::context_model::{bucket_of, term_bucket, AfterOrigin, BeforeOrigin, ContextEvidence, TermTables, SHORT_AFTER_CYRILLIC, TERM_EDGE_SIGNS};
 use crate::feature_arena::{with_two_arenas, FeatureArena, StackStr};
 use indexmap::IndexMap;
@@ -458,13 +458,23 @@ pub fn extract_action_features(item: &ContextEvidence, tables: &TermTables) -> C
 pub(crate) fn extract_action_features_with<R>(
     item: &ContextEvidence, tables: &TermTables, consume: impl FnOnce(&FeatureArena) -> R,
 ) -> Checked<R> {
+    extract_action_features_with_letter_mode(item, tables, true, consume)
+}
+
+/// Extract action features for a model whose single-letter head is either compact (`v92+`, no shared-feature copy)
+/// or legacy (`v88` and earlier, shared-feature copy + `previous_word`/`next_word` buckets).
+pub(crate) fn extract_action_features_with_letter_mode<R>(
+    item: &ContextEvidence, tables: &TermTables, compact_letter_head: bool, consume: impl FnOnce(&FeatureArena) -> R,
+) -> Checked<R> {
     with_two_arenas(|features, kept| {
-        let used_kept = fill_action_features(item, tables, features, kept)?;
+        let used_kept = fill_action_features(item, tables, compact_letter_head, features, kept)?;
         Ok(consume(if used_kept { kept } else { features }))
     })
 }
 
-fn fill_action_features(item: &ContextEvidence, tables: &TermTables, features: &mut FeatureArena, kept: &mut FeatureArena) -> Checked<bool> {
+fn fill_action_features(
+    item: &ContextEvidence, tables: &TermTables, compact_letter_head: bool, features: &mut FeatureArena, kept: &mut FeatureArena,
+) -> Checked<bool> {
     if item.source_group != 0 && item.source_group != 1 {
         return Err(FeatureError("invalid context action direction"));
     }
@@ -666,24 +676,30 @@ fn fill_action_features(item: &ContextEvidence, tables: &TermTables, features: &
         }
     }
     term_features(features, item, direction, &before_folded, &after_folded, tables);
-    heads(item, direction, features, kept, tables)
+    heads(item, direction, compact_letter_head, features, kept, tables)
 }
 
 /// The heads' questions, in the order the Python asks them, over the shared features.
 /// Returns `true` when the result lives in `kept` (`AfterOrigin::KeptNextWord`), `false` when it lives in `features`.
-fn heads(item: &ContextEvidence, direction: &str, features: &mut FeatureArena, kept: &mut FeatureArena, tables: &TermTables) -> Checked<bool> {
+fn heads(
+    item: &ContextEvidence, direction: &str, compact_letter_head: bool, features: &mut FeatureArena, kept: &mut FeatureArena, tables: &TermTables,
+) -> Checked<bool> {
     let origin = item.after_origin;
-    let letter = letter_question(&item.original, &item.alternative, &item.field.before);
+    let letter = compact_letter_head.then(|| letter_anchor_for(&item.original, &item.alternative, &item.field.before)).flatten();
+    let legacy_letter = !compact_letter_head && letter_question_legacy(&item.original, &item.alternative, &item.field.before);
     if origin == AfterOrigin::KeptNextWord {
         // A waiting word whose next word stayed as typed is a question of its own: the same evidence, its own weights
         // (KEPT_FEATURE_PREFIX). Sharing them, the question took the weights of the converted-neighbour frames and
         // turned `еще` before `поищу` into `tot`.
         features.copy_prefixed_nonzero_into(KEPT_FEATURE_PREFIX, kept);
-        if letter {
+        if let Some((anchor, last_word, after_version)) = letter {
             // The kept-neighbour frames hold no word of one letter, and the question answered `keep` at p=1.00 for `b`
-            // before `redis` in `nats b redis` (`nats и redis`, the owner's typing).
+            // before `redis` in `nats b redis` (`nats и redis`, the owner's typing). No full copy of the shared lexical
+            // word features, so the head generalizes across unseen names instead of memorizing training contexts.
+            kept.extend_pairs(letter_evidence(item, anchor, last_word, after_version, direction, tables));
+        } else if legacy_letter {
             kept.push_prefixed_nonzero(LETTER_FEATURE_PREFIX, kept.len());
-            kept.extend_pairs(letter_evidence(item, direction, tables));
+            kept.extend_pairs(letter_evidence_legacy(item, direction, tables));
         }
         if variable_question(&item.original, &item.alternative, &item.field.before, &item.trigger) {
             // Nor a letter after a word of Cyrillic letters: the variable head answers there too.
@@ -755,7 +771,7 @@ fn heads(item: &ContextEvidence, direction: &str, features: &mut FeatureArena, k
         result.push_prefixed_nonzero(DASH_FEATURE_PREFIX, base_len);
         result.extend_pairs(dash_evidence(item, direction, tables));
     }
-    if resume_question(&item.original, &item.alternative, &item.field.before, &item.field.after, origin) {
+    if resume_question_for(&item.original, &item.alternative, &item.field.before, &item.field.after, origin, compact_letter_head) {
         // A short word right after Latin text asked again once its next word is planned for conversion: no head answered
         // it, and with Hunspell, which knows `f` and `z` as English words, the frozen model kept `а` in `seek() , f там`
         // and `я` in `TSet - z использовал` (the resume head).
@@ -784,12 +800,12 @@ fn heads(item: &ContextEvidence, direction: &str, features: &mut FeatureArena, k
         // layout at text start stayed Latin where their Russian reading fit Russian better a key at a time.
         result.extend_pairs(feel_evidence(means, direction));
     }
-    if letter {
-        // The class the single-letter head answers, in the same way. After a word of Latin letters the frozen model kept
-        // `f` in `lid f номер` at p=1.00 with the next word converted (`lid а номер`, the owner's typing): no frame of
-        // the corpus puts a Russian word of one letter there.
+    if let Some((anchor, last_word, after_version)) = letter {
+        // The class the single-letter head answers, without copying noisy lexical word features from the shared set.
+        result.extend_pairs(letter_evidence(item, anchor, last_word, after_version, direction, tables));
+    } else if legacy_letter {
         result.push_prefixed_nonzero(LETTER_FEATURE_PREFIX, result.len());
-        result.extend_pairs(letter_evidence(item, direction, tables));
+        result.extend_pairs(letter_evidence_legacy(item, direction, tables));
     }
     if abbreviation_question(&item.original, &item.alternative, &item.field.before, tables) {
         // The class the abbreviation head answers. After Russian prose the frozen model turned abbreviations Russian text
@@ -1086,13 +1102,22 @@ fn feel_evidence((typed, other): (f64, f64), direction: &str) -> Pairs {
 /// them.
 #[must_use]
 pub fn resume_question(original: &str, alternative: &str, before: &str, after: &str, origin: AfterOrigin) -> bool {
+    resume_question_for(original, alternative, before, after, origin, true)
+}
+
+pub(crate) fn resume_question_for(original: &str, alternative: &str, before: &str, after: &str, origin: AfterOrigin, compact_letter_head: bool) -> bool {
     let nearest = last(before, ACTION_FEATURE_BEFORE_CONTEXT_CHARACTERS).chars().rev().find(|&c| ucd::isalpha(c));
+    let is_letter = if compact_letter_head {
+        letter_question(original, alternative, before)
+    } else {
+        letter_question_legacy(original, alternative, before)
+    };
     origin == AfterOrigin::PlannedNextConversion
         && nearest.is_some_and(|c| c.is_ascii())
         && has_alpha(after)
         && !resume_word(original).is_empty()
         && !resume_word(alternative).is_empty()
-        && !letter_question(original, alternative, before)
+        && !is_letter
 }
 
 /// The letters of a short word without its one leading sign, or "" when it is no such word.
@@ -1143,12 +1168,57 @@ fn resume_evidence(item: &ContextEvidence, direction: &str, tables: &TermTables)
     head_pairs(RESUME_FEATURE_PREFIX, &names, &format!(":direction:{direction}"))
 }
 
-/// A word of one letter, a letter in both layouts, right after a word whose letters are all Latin: `b` after `nats `
-/// (`nats и redis`), `f` after `lid ` (`lid а номер`), `a` after `use `. The engine asks it at the letter's boundary and
-/// again beside the next word, converted or kept as typed. After Cyrillic, after a sign or with nothing before it the
-/// frozen model decides alone.
+fn ascii_letter_token(word: &str) -> bool {
+    let mut letters = word.chars().filter(|&c| ucd::isalpha(c)).peekable();
+    letters.peek().is_some() && letters.all(|c| c.is_ascii())
+}
+
+/// Whether `word` is a numeric or version token (`4`, `5.4`, `18.04.2`, `3.12-1`) without sentence-ending punctuation.
+#[must_use]
+pub fn version_term_token(word: &str) -> bool {
+    !word.ends_with(LETTER_SENTENCE_END_SIGNS)
+        && word.chars().any(|c| c.is_ascii_digit())
+        && word.chars().all(|c| c.is_ascii_digit() || LETTER_VERSION_SIGNS.contains(c))
+}
+
+fn letter_anchor(before: &str) -> Option<(&str, &str, bool)> {
+    if !pystr::isspace(last(before, 1)) {
+        return None;
+    }
+    let last_word = pystr::split(before).last().copied()?;
+    if ascii_letter_token(last_word) {
+        return Some((last_word, last_word, false));
+    }
+    if !version_term_token(last_word) {
+        return None;
+    }
+    let line = before.rsplit_once('\n').map_or(before, |(_, tail)| tail);
+    let line_words = pystr::split(line);
+    let prev = line_words.iter().rev().copied().find(|word| !version_term_token(word))?;
+    (ascii_letter_token(prev) && !prev.ends_with(LETTER_SENTENCE_END_SIGNS)).then_some((prev, last_word, true))
+}
+
+fn letter_anchor_for<'a>(original: &str, alternative: &str, before: &'a str) -> Option<(&'a str, &'a str, bool)> {
+    if count(original) != 1 || !pystr::isalpha(original) || !pystr::isalpha(alternative) {
+        return None;
+    }
+    letter_anchor(before)
+}
+
+/// A word of one letter, a letter in both layouts, right after a word whose letters are all Latin — or after a
+/// Latin word followed by numeric/version tokens on the same line (`glm 5.4 c`, `python 3.12 b`, `nats b redis`,
+/// `lid f номер`, `a` after `use `). The engine asks it at the letter's boundary and again beside the next word,
+/// converted or kept as typed. After Cyrillic, after a sign or with nothing before it the other heads and frozen
+/// model decide alone.
 #[must_use]
 pub fn letter_question(original: &str, alternative: &str, before: &str) -> bool {
+    letter_anchor_for(original, alternative, before).is_some()
+}
+
+/// Legacy single-letter question for pre-v92 context-v3 artifacts whose `letter|` head only covers a letter
+/// directly after an ASCII-letter word and copies shared features under `letter|`.
+#[must_use]
+pub fn letter_question_legacy(original: &str, alternative: &str, before: &str) -> bool {
     if count(original) != 1 || !pystr::isalpha(original) || !pystr::isalpha(alternative) || !pystr::isspace(last(before, 1)) {
         return false;
     }
@@ -1158,14 +1228,221 @@ pub fn letter_question(original: &str, alternative: &str, before: &str) -> bool 
     letters.peek().is_some() && letters.all(|c| c.is_ascii())
 }
 
-/// The single-letter head's own evidence: the binary order of magnitude of how often the word before the letter, and the
-/// word after it, occur in English prose and among the Latin words of Russian technical text (a Cyrillic word after it: in
-/// Russian prose). `nats` and `redis` are counted in Russian technical text alone, `plan` and `then` in English prose.
-fn letter_evidence(item: &ContextEvidence, direction: &str, tables: &TermTables) -> Pairs {
+fn letter_evidence_legacy(item: &ContextEvidence, direction: &str, tables: &TermTables) -> Pairs {
     let word = pystr::split(&item.field.before).last().copied().unwrap_or("");
     let mut names = neighbour_names("previous_word", counted_neighbour(word, tables), tables);
     names.extend(neighbour_names("next_word", first_word(&item.field.after), tables));
     head_pairs(LETTER_FEATURE_PREFIX, &names, &format!(":direction:{direction}"))
+}
+
+fn ascii_term_counts(token: &str, tables: &TermTables) -> (u64, u64) {
+    let word = pystr::casefold(&counted_neighbour(token, tables).chars().filter(|&c| ucd::isalpha(c)).collect::<String>());
+    (tables.term("english").count(&word), tables.term("latin").count(&word))
+}
+
+fn diff_band(diff: i64) -> &'static str {
+    if diff >= LETTER_DOMINANCE_HIGH {
+        "en_hi"
+    } else if diff > 0 {
+        "en_lo"
+    } else if diff == 0 {
+        "even"
+    } else if diff <= -LETTER_DOMINANCE_HIGH {
+        "la_hi"
+    } else {
+        "la_lo"
+    }
+}
+
+fn dominance_band(english: u64, latin: u64) -> &'static str {
+    if english == 0 && latin == 0 { "oov" } else { diff_band(bit_length(english) - bit_length(latin)) }
+}
+
+fn word_case_kind(token: &str) -> &'static str {
+    let mut upper = 0_usize;
+    let mut lower = 0_usize;
+    for ch in token.chars().filter(|&ch| ucd::isalpha(ch)) {
+        if ch.is_uppercase() {
+            upper += 1;
+        } else {
+            lower += 1;
+        }
+    }
+    if upper >= 2 && lower == 0 {
+        "upper"
+    } else if upper > 0 {
+        "mixed"
+    } else {
+        "lower"
+    }
+}
+
+fn letter_count_cap(token: &str) -> usize {
+    token.chars().filter(|&ch| ucd::isalpha(ch)).count().min(LETTER_WORD_LEN_CAP)
+}
+
+/// The single-letter head's own compact, non-memorizing evidence: 1D neighbour frequency marginals and coarse
+/// English-vs-Latin dominance bands (reading the Latin anchor behind any version token and the final hyphenated part
+/// of compound names), case, Russian single-letter and English prose word indicators (without per-letter biases, so
+/// rarer Russian prepositions like `к`/`о`/`у` are not penalized against `и`/`в`), next-word origin/script/ASCII-only
+/// length/case/digits, surrounding line/clause script across the whole preceding Latin and version span, version
+/// markers, OOV/digit markers, comma/code signs, lexicon support, trigger and `(origin, case, trusted_ru, clause_cyr)`
+/// interactions.
+fn letter_evidence(item: &ContextEvidence, anchor: &str, last_word: &str, after_version: bool, direction: &str, tables: &TermTables) -> Pairs {
+    let before = &item.field.before;
+    let following = first_word(&item.field.after);
+    let (above, line) = before.rsplit_once('\n').unwrap_or(("", before));
+    let line_words = pystr::split(line);
+    let mut rest_words = line_words.as_slice();
+    let mut span_len = 0_usize;
+    let mut span_has_version = after_version;
+    let mut span_max_en = 0_i64;
+    let mut span_max_diff: Option<i64> = None;
+    let mut span_prose_en = false;
+    let mut span_term_la = false;
+    let mut span_before = "line_start";
+    while let Some((&token, head)) = rest_words.split_last() {
+        if version_term_token(token) {
+            span_has_version = true;
+        } else if ascii_letter_token(token) && !token.ends_with(LETTER_SENTENCE_END_SIGNS) {
+            span_has_version |= token.chars().any(|c| c.is_ascii_digit());
+            let (en, la) = ascii_term_counts(token, tables);
+            span_max_en = span_max_en.max(bit_length(en));
+            if en > 0 || la > 0 {
+                let diff = bit_length(en) - bit_length(la);
+                span_max_diff = Some(span_max_diff.map_or(diff, |cur| cur.max(diff)));
+            }
+            span_prose_en |= en > la && en >= LETTER_PROSE_MIN_COUNT;
+            span_term_la |= la > en;
+        } else {
+            span_before = if token.chars().any(cyrillic_letter) {
+                if token.ends_with(LETTER_SENTENCE_END_SIGNS) { "cyrillic_end" } else { "cyrillic" }
+            } else if token.ends_with(LETTER_SENTENCE_END_SIGNS) {
+                "latin_end"
+            } else {
+                "other"
+            };
+            break;
+        }
+        span_len += 1;
+        rest_words = head;
+    }
+    let clause_cyrillic = rest_words
+        .iter()
+        .rev()
+        .take_while(|word| !word.ends_with(LETTER_SENTENCE_END_SIGNS))
+        .any(|word| word.chars().any(cyrillic_letter));
+    let line_cyrillic = rest_words.iter().any(|word| word.chars().any(cyrillic_letter));
+    let above_cyrillic = above.chars().any(cyrillic_letter);
+    let (prev_en, prev_la) = ascii_term_counts(anchor, tables);
+    let prev_dom = dominance_band(prev_en, prev_la);
+    let span_max_dom = span_max_diff.map_or("oov", diff_band);
+    let (next_is_ascii, next_en, next_la) = if ascii_letter_token(following) {
+        let (en, la) = ascii_term_counts(following, tables);
+        (true, en, la)
+    } else {
+        (false, 0, 0)
+    };
+    let next_dom = if next_is_ascii { dominance_band(next_en, next_la) } else { "non_ascii" };
+    let next_len = if next_is_ascii { letter_count_cap(following) } else { 0 };
+    let next_cap = if next_is_ascii { word_case_kind(following) } else { "non_ascii" };
+    let trusted = ks_lang::short_words::TRUSTED_SINGLE_LETTER_WORDS;
+    let orig_fold = pystr::casefold(&item.original);
+    let alt_fold = pystr::casefold(&item.alternative);
+    let is_trusted_ru = if direction == "0" { trusted.contains(&alt_fold.as_str()) } else { trusted.contains(&orig_fold.as_str()) };
+    let is_en_word = direction == "0" && LETTER_ENGLISH_WORDS.contains(&orig_fold.as_str());
+    let next_prose_en = next_is_ascii && next_en > next_la && next_en >= LETTER_PROSE_MIN_COUNT;
+    let next_term_la = next_is_ascii && next_la > next_en;
+    let prev_oov = prev_en == 0 && prev_la == 0;
+    let next_oov = next_is_ascii && next_en == 0 && next_la == 0;
+    let prev_has_digit = anchor.chars().any(|c| c.is_ascii_digit());
+    let next_has_digit = following.chars().any(|c| c.is_ascii_digit());
+    let after_script_name = if version_term_token(following) { "digits" } else { script(&pystr::casefold(following)) };
+
+    let case = format!("case:{}", if pystr::isupper(&item.original) { "upper" } else { "lower" });
+    let trusted_ru = format!("trusted_ru:{}", flag(is_trusted_ru));
+    let span_before_feat = format!("span_before:{span_before}");
+    let clause_cyr = format!("clause_cyr:{}", flag(clause_cyrillic));
+    let line_cyr = format!("line_cyr:{}", flag(line_cyrillic));
+    let span_prose = format!("span_prose_en:{}", flag(span_prose_en));
+    let next_prose = format!("next_prose_en:{}", flag(next_prose_en));
+    let suffix = format!(":o:{}:d:{direction}", item.after_origin.as_str());
+    let mut names = vec!["bias".to_string(), case.clone(), trusted_ru.clone(), format!("{case}:{trusted_ru}")];
+    if item.after_origin == AfterOrigin::None {
+        // At the letter's own boundary or pause (no next word yet), decide Wait vs Keep without aliasing neighbour
+        // count buckets onto the KeptNextWord / PlannedNextConversion questions.
+        let own = [
+            span_before_feat,
+            clause_cyr,
+            format!("after_ver:{}", flag(after_version)),
+            format!("en_word:{}", flag(is_en_word)),
+            format!("comma_before:{}", flag(last_word.ends_with(','))),
+            format!("code_before:{}", flag(any_in(VARIABLE_CODE_SIGNS, last_word))),
+            format!("known:{}:{}", flag(item.source_known), flag(item.target_known)),
+            format!("baseline:{}", flag(item.baseline_convert)),
+            format!("trig:{}", item.trigger),
+            format!("punct_tail:{}", flag(!item.literal_tail.is_empty())),
+        ];
+        names.extend(own.iter().cloned());
+        for head in [&case, &trusted_ru] {
+            names.extend(own.iter().map(|feat| format!("{head}:{feat}")));
+        }
+    } else {
+        let mut marginals = vec![
+            format!("prev_en:{}", bit_length(prev_en)),
+            format!("prev_la:{}", bit_length(prev_la)),
+        ];
+        if next_is_ascii {
+            marginals.push(format!("next_en:{}", bit_length(next_en)));
+            marginals.push(format!("next_la:{}", bit_length(next_la)));
+        }
+        names.extend(marginals.iter().cloned());
+        names.extend(marginals.iter().map(|feat| format!("{clause_cyr}:{feat}")));
+        let shared = [
+            span_before_feat.clone(),
+            clause_cyr.clone(),
+            line_cyr,
+            format!("above_cyr:{}", flag(above_cyrillic)),
+            format!("after_ver:{}", flag(after_version)),
+            format!("span_ver:{}", flag(span_has_version)),
+            format!("span_len:{}", span_len.min(LETTER_SPAN_LEN_CAP)),
+            format!("span_max_en:{span_max_en}"),
+            format!("span_max_dom:{span_max_dom}"),
+            format!("prev_dom:{prev_dom}"),
+            format!("next_dom:{next_dom}"),
+            format!("prev_len:{}", letter_count_cap(anchor)),
+            format!("next_len:{next_len}"),
+            format!("prev_cap:{}", word_case_kind(anchor)),
+            format!("next_cap:{next_cap}"),
+            format!("prev_digit:{}", flag(prev_has_digit)),
+            format!("next_digit:{}", flag(next_has_digit)),
+            span_prose.clone(),
+            format!("span_term_la:{}", flag(span_term_la)),
+            next_prose.clone(),
+            format!("next_term_la:{}", flag(next_term_la)),
+            format!("prev_oov:{}", flag(prev_oov)),
+            format!("next_oov:{}", flag(next_oov)),
+            format!("both_oov:{}", flag(prev_oov && next_oov)),
+            format!("en_word:{}", flag(is_en_word)),
+            format!("prev_en_word:{}", flag(anchor.chars().count() == 1 && LETTER_ENGLISH_WORDS.contains(&pystr::casefold(anchor).as_str()))),
+            format!("both_en_common:{}", flag(next_is_ascii && prev_en >= LETTER_PROSE_MIN_COUNT && next_en >= LETTER_PROSE_MIN_COUNT)),
+            format!("after_script:{after_script_name}"),
+            format!("comma_before:{}", flag(last_word.ends_with(','))),
+            format!("code_before:{}", flag(any_in(VARIABLE_CODE_SIGNS, last_word))),
+            format!("known:{}:{}", flag(item.source_known), flag(item.target_known)),
+            format!("baseline:{}", flag(item.baseline_convert)),
+            format!("trig:{}", item.trigger),
+            format!("punct_tail:{}", flag(!item.literal_tail.is_empty())),
+        ];
+        names.extend(shared.iter().cloned());
+        names.push(format!("{case}:{span_prose}:{next_prose}"));
+        names.push(format!("{case}:{clause_cyr}:{span_prose}:{next_prose}"));
+        names.push(format!("{case}:{span_before_feat}:{trusted_ru}"));
+        for head in [&case, &trusted_ru, &clause_cyr] {
+            names.extend(shared.iter().map(|feat| format!("{head}:{feat}")));
+        }
+    }
+    head_pairs(LETTER_FEATURE_PREFIX, &names, &suffix)
 }
 
 /// The word before a letter as the term tables can count it. A name of words joined by hyphens (`node-exporter`,

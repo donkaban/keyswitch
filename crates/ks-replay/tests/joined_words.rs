@@ -441,7 +441,14 @@ fn early_switch_settles_trailing_layout_letter_and_hyphenated_pause() {
             version: "prefix-v2-000000000000".to_owned(),
             conversion_threshold: 0.99,
         };
-        Arc::new(ks_context::VersionedPrefixModel { model, feature_version: 2, thresholds: None, lexicon: None })
+        Arc::new(ks_context::VersionedPrefixModel {
+            model,
+            feature_version: 2,
+            thresholds: None,
+            lexicon: None,
+            minimum_characters: None,
+            length_thresholds: None,
+        })
     };
 
     // 1. A false early switch on a Russian word ending in a punctuation-key letter (`ю` = `.`): Space reverts the whole
@@ -464,15 +471,46 @@ fn early_switch_settles_trailing_layout_letter_and_hyphenated_pause() {
     assert_eq!(session.backend.group(), 0);
     bundle.give_back(session);
 
-    // 3. An early switch and a trailing `;` whose whole reading in the layout it left is a word (`кутеж`), while the
-    // switched reading is an English word (`rent`) and no context prediction settles it: the switched word stays.
+    // 3. When the boundary model splits a trailing layout-letter key into `trailing` (`belt.` -> `иудею` after Russian
+    // context), `commit_word` rejoins it and settles the false early switch back whole (`settled.should_convert = true`);
+    // when context is disabled (`rent;` -> `кутеж`), `settled.should_convert = false` leaves the switched English word.
+    let always_split = || {
+        Arc::new(ks_lang::boundary_policy::BoundaryPolicy::new(
+            [("suffix".to_owned(), 20.0)].into_iter().collect(),
+            0.5,
+            "boundary-v2-test-split",
+            2,
+        ))
+    };
+    let mut session = bundle.session("firefox", 1, Vec::new());
+    session.core.settings.write(DETECTION_CONTEXT_READ_FIELD, true, false).expect("in memory");
+    keys(&mut session, "z db;e ");
+    session.core.prefix_model = Some(always_early());
+    session.core.boundary_model = Some(always_split());
+    keys(&mut session, "belt. ");
+    assert_eq!(session.backend.text().iter().collect::<String>(), "я вижу иудею ");
+    assert_eq!(session.backend.group(), 1);
+    bundle.give_back(session);
+
     let mut session = bundle.session("firefox", 1, Vec::new());
     session.core.settings.write(DETECTION_CONTEXT_READ_FIELD, true, false).expect("in memory");
     session.core.prefix_model = Some(always_early());
+    session.core.boundary_model = Some(always_split());
     keys(&mut session, "rent");
     session.core.settings.write(ks_config::constants::DETECTION_CONTEXT_AWARE, false, false).expect("in memory");
     keys(&mut session, "; ");
     assert_eq!(session.backend.text().iter().collect::<String>(), "rent; ");
+    bundle.give_back(session);
+
+    // 3b. Early switch with a split trailing sign where the stem already converts on its own (`decided.should_convert == true`).
+    let mut session = bundle.session("firefox", 0, Vec::new());
+    session.core.settings.write(DETECTION_CONTEXT_READ_FIELD, true, false).expect("in memory");
+    session.core.settings.write(ks_config::constants::DETECTION_EARLY_SWITCH, false, false).expect("in memory");
+    session.core.boundary_model = Some(always_split());
+    keys(&mut session, "ghbdtn.");
+    session.core.early_switch_origin = Some(1);
+    keys(&mut session, " ");
+    assert_eq!(session.backend.text().iter().collect::<String>(), "привет. ");
     bundle.give_back(session);
 
     // 4. A false early switch inside a Russian hyphenated word followed by Pause: the whole token reverts, not its tail.

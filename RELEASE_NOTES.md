@@ -1,36 +1,36 @@
-# KeySwitch 0.79.0
+# KeySwitch 0.80.0
 
 ## Русский
 
-В этом выпуске KeySwitch в Windows не ждёт отпускания всех клавиш при быстром наборе, ждёт поле, которое показывает буквы с задержкой, и больше не теряет фразу перед курсором после смены раскладки и возврата курсора стрелками в конец текста.
+В этом выпуске появились сокращения (расширитель текста) на всех трёх системах, исправление коротких русских опечаток и сдвинутого пробела, а также перевод запятой и точки после английского слова перед русским текстом.
 
 ### Файлы выпуска
 
-- `KeySwitch-Setup-0.79.0-x64.exe` — установщик для Windows 10/11 x64. Он не подписан сертификатом издателя: SmartScreen покажет предупреждение.
-- `KeySwitch-0.79.0-windows-x64.zip` — переносимый архив для Windows x64.
-- `KeySwitch-Setup-0.79.0-arm64.exe` — установщик для Windows 11 на ARM. Тоже не подписан сертификатом издателя.
-- `KeySwitch-0.79.0-windows-arm64.zip` — переносимый архив для Windows на ARM.
-- `KeySwitch-Setup-0.79.0-x86.exe` — установщик для 32-битной Windows 10. Тоже не подписан сертификатом издателя.
-- `KeySwitch-0.79.0-windows-x86.zip` — переносимый архив для 32-битной Windows.
-- `keyswitch_0.79.0_amd64.deb` — Ubuntu/Xubuntu и Linux Mint 22 (Cinnamon), сеанс X11 или Wayland (GNOME, KDE Plasma 6, sway). Если стоит 0.28.0 или новее, эта версия придёт через обычное обновление системы.
-- `KeySwitch-0.79.0-macos-arm64.zip` — Mac на Apple Silicon (M1 и новее), macOS 13 и новее.
-- `KeySwitch-0.79.0-macos-x86_64.zip` — Mac на процессоре Intel, macOS 13 и новее.
+- `KeySwitch-Setup-0.80.0-x64.exe` — установщик для Windows 10/11 x64. Он не подписан сертификатом издателя: SmartScreen покажет предупреждение.
+- `KeySwitch-0.80.0-windows-x64.zip` — переносимый архив для Windows x64.
+- `KeySwitch-Setup-0.80.0-arm64.exe` — установщик для Windows 11 на ARM. Тоже не подписан сертификатом издателя.
+- `KeySwitch-0.80.0-windows-arm64.zip` — переносимый архив для Windows на ARM.
+- `KeySwitch-Setup-0.80.0-x86.exe` — установщик для 32-битной Windows 10. Тоже не подписан сертификатом издателя.
+- `KeySwitch-0.80.0-windows-x86.zip` — переносимый архив для 32-битной Windows.
+- `keyswitch_0.80.0_amd64.deb` — Ubuntu/Xubuntu и Linux Mint 22 (Cinnamon), сеанс X11 или Wayland (GNOME, KDE Plasma 6, sway). Если стоит 0.28.0 или новее, эта версия придёт через обычное обновление системы.
+- `KeySwitch-0.80.0-macos-arm64.zip` — Mac на Apple Silicon (M1 и новее), macOS 13 и новее.
+- `KeySwitch-0.80.0-macos-x86_64.zip` — Mac на процессоре Intel, macOS 13 и новее.
 - `SHA256SUMS` — контрольные суммы всех файлов; сверьте их перед установкой.
 
 Архив для Mac нужен ровно один: сборка для Apple Silicon не запускается на Intel и наоборот.
 
 ### Что изменилось
 
-- Windows: ранняя смена посреди слова больше не ждёт, пока отпустятся все клавиши, когда при быстром наборе клавиши нажимаются внахлёст: она срабатывает, как только отпущена клавиша, которой закончилось начало слова, даже если следующая буква уже нажата. Нажатые Shift, Ctrl или Alt по-прежнему её задерживают, а в окнах удалённых сеансов и виртуальных машин, которые получают клавиши по одной, она ждёт, как раньше.
-- Когда браузер или редактор на Electron показывает последние набранные буквы с задержкой, ранняя смена ждёт поле столько, сколько задано в настройке «Ждать отстающее поле» (по умолчанию 300 мс), а не отказывается от смены. Если слово закончено раньше, чем поле его показало, оно решается на пробеле, как раньше.
-- В поле, которое KeySwitch не может прочитать, слово, набранное после того, как курсор вернули в конец текста стрелкой вправо, снова исправляется. KeySwitch считает знаки, через которые проходят стрелки; когда после курсора ничего не осталось, а новое слово отделено пробелом, оно решается как любое другое, с ранней сменой и придержанным Enter. Если остановиться раньше конца, нажать стрелку вправо дальше конца, писать вплотную к прежнему слову, выделять Shift+стрелкой вправо или прыгать клавишами вверх, вниз, Home или End, следующее слово, как и раньше, остаётся как набрано: что стоит перед ним, там неизвестно.
-- Смена раскладки по Alt+Shift или Ctrl+Shift и одиночное нажатие Shift, Ctrl или Alt больше не заставляют KeySwitch забыть фразу, набранную перед курсором в поле, которое он не может прочитать: следующее слово решается вместе с ней. Сочетание с другой клавишей (Ctrl+V), Ctrl+Alt и клавиша Windows по-прежнему её сбрасывают.
+- Сокращения (расширитель текста): короткое слово, которое вы задали (например, `;sig`), после пробела, знака препинания, Enter или Tab заменяется нужным текстом, в том числе многострочным, с подстановками `{date}`/`{дата}`, `{date:YYYY-MM-DD}`, `{time}`/`{время}`, `{datetime}`/`{датавремя}` и `{clipboard}`/`{буфер}`. Настройка находится в разделе «Сокращения (расширитель текста)» (вкладка «Обслуживание» на Windows и macOS, «Автокоррекция» на Linux). Сокращение со знаком в начале срабатывает и в другой раскладке (`;sig` как `жышп`), а начинающееся с буквы или цифры — только в начале слова как набрано на экране. В полях паролей, исключённых программах и терминалах (для многострочного текста) сокращения не раскрываются; в Блокноте Windows 11 текст подставляется напрямую без отправки клавиш и трогания буфера обмена.
+- Короткие русские опечатки и сдвинутый пробел (при включённом исправлении опечаток): исправляются частые перестановки букв в словах из 2–4 букв (`ен` → `не`, `тчо` → `что`, `елси` → `если`, `блыо` → `было`, `андо` → `надо`, `нме` → `мне`, `иил` → `или`), пропуск одной буквы в 4-буквенных словах (`бдут` → `будут`, `тгда` → `тогда`) и пробел, нажатый на одну букву раньше или позже между русскими словами (`ест ьвремя` → `есть время`, `не твремени` → `нет времени`, `естьв ремя` → `есть время`). Отмена (Undo) возвращает исходный ввод и запоминает его в личном словаре.
+- Запятая и точка после английского слова перед русским текстом: знак `?` (клавиша запятой в русской раскладке) сразу после английского слова превращается в `,`, если следующее слово переводится из английской раскладки в строчное русское (`docker? ghbdtn` → `docker, привет`, в том числе через отложенные слова `docker? tot gjnjv` → `docker, еще потом`), а вопрос перед заглавным словом (`docker? Ghbdtn` → `docker? Привет`) и ручное переключение на русский оставляют `?`. Знак `/` после английского слова превращается в `.` перед заглавным переведённым русским словом (`docker/ Ghbdtn` → `docker. Привет`), а пути (`src/ ghbdtn`, `src/main/ Ghbdtn`) и адреса (`https://site.com/ Ghbdtn`) остаются нетронутыми.
+- Однобуквенное русское слово, набранное в английской раскладке после латинского термина, больше не остаётся непереведённым, если раньше на той же строке уже есть текст, а ложная ранняя смена на слове со знаком-буквой в конце (`б`, `ю`, `ж`, `э`, `х`, `ъ`) или на слове через дефис аккуратно возвращается в исходную раскладку на пробеле или паузе.
 
-### Если нужно вернуться на 0.78.0
+### Если нужно вернуться на 0.79.0
 
-- Windows: выключите в настройках «Автоматически устанавливать обновления» и поставьте поверх `KeySwitch-Setup-0.78.0-<архитектура>.exe` со [страницы выпуска 0.78.0](https://github.com/olegius88/keyswitch/releases/tag/v0.78.0).
-- Ubuntu: `sudo apt install --allow-downgrades keyswitch=0.78.0`, затем `sudo apt-mark hold keyswitch`, чтобы система не обновила его снова.
-- Mac: замените программу архивом 0.78.0.
+- Windows: выключите в настройках «Автоматически устанавливать обновления» и поставьте поверх `KeySwitch-Setup-0.79.0-<архитектура>.exe` со [страницы выпуска 0.79.0](https://github.com/olegius88/keyswitch/releases/tag/v0.79.0).
+- Ubuntu: `sudo apt install --allow-downgrades keyswitch=0.79.0`, затем `sudo apt-mark hold keyswitch`, чтобы система не обновила его снова.
+- Mac: замените программу архивом 0.79.0.
 
 ### Модель
 
@@ -38,35 +38,35 @@
 
 ## English
 
-In this release KeySwitch on Windows no longer waits for every key to come up in fast typing, waits for a field that shows the letters late, and no longer forgets the phrase before the cursor after a layout switch or after the cursor is moved back to the end of the text with the arrows.
+This release adds abbreviations (a text expander) across all three systems, short Russian typo and shifted-space fixes, and cross-layout comma and period conversion after an English word before Russian text.
 
 ### Release files
 
-- `KeySwitch-Setup-0.79.0-x64.exe` — the installer for Windows 10/11 x64. It carries no publisher certificate: SmartScreen will warn about it.
-- `KeySwitch-0.79.0-windows-x64.zip` — the portable archive for Windows x64.
-- `KeySwitch-Setup-0.79.0-arm64.exe` — the installer for Windows 11 on ARM. It carries no publisher certificate either.
-- `KeySwitch-0.79.0-windows-arm64.zip` — the portable archive for Windows on ARM.
-- `KeySwitch-Setup-0.79.0-x86.exe` — the installer for 32-bit Windows 10. It carries no publisher certificate either.
-- `KeySwitch-0.79.0-windows-x86.zip` — the portable archive for 32-bit Windows.
-- `keyswitch_0.79.0_amd64.deb` — Ubuntu/Xubuntu and Linux Mint 22 (Cinnamon), an X11 or Wayland session (GNOME, KDE Plasma 6, sway). With 0.28.0 or newer installed, this version arrives through the usual system update.
-- `KeySwitch-0.79.0-macos-arm64.zip` — a Mac on Apple Silicon (M1 and newer), macOS 13 and newer.
-- `KeySwitch-0.79.0-macos-x86_64.zip` — a Mac on an Intel processor, macOS 13 and newer.
+- `KeySwitch-Setup-0.80.0-x64.exe` — the installer for Windows 10/11 x64. It carries no publisher certificate: SmartScreen will warn about it.
+- `KeySwitch-0.80.0-windows-x64.zip` — the portable archive for Windows x64.
+- `KeySwitch-Setup-0.80.0-arm64.exe` — the installer for Windows 11 on ARM. It carries no publisher certificate either.
+- `KeySwitch-0.80.0-windows-arm64.zip` — the portable archive for Windows on ARM.
+- `KeySwitch-Setup-0.80.0-x86.exe` — the installer for 32-bit Windows 10. It carries no publisher certificate either.
+- `KeySwitch-0.80.0-windows-x86.zip` — the portable archive for 32-bit Windows.
+- `keyswitch_0.80.0_amd64.deb` — Ubuntu/Xubuntu and Linux Mint 22 (Cinnamon), an X11 or Wayland session (GNOME, KDE Plasma 6, sway). With 0.28.0 or newer installed, this version arrives through the usual system update.
+- `KeySwitch-0.80.0-macos-arm64.zip` — a Mac on Apple Silicon (M1 and newer), macOS 13 and newer.
+- `KeySwitch-0.80.0-macos-x86_64.zip` — a Mac on an Intel processor, macOS 13 and newer.
 - `SHA256SUMS` — the checksums of every file; check them before installing.
 
 Exactly one Mac archive is the right one: the Apple Silicon build does not run on Intel and the other way round.
 
 ### Changed
 
-- Windows: an early switch in the middle of a word no longer waits for every key to come up when keys overlap in fast typing: it runs as soon as the key that completed the start of the word comes up, even with the next letter already held. A held Shift, Ctrl or Alt still holds it back, and in windows of remote sessions and virtual machines that receive keys one by one it waits as before.
-- When a browser or an editor built on Electron shows the last typed letters late, an early switch waits for the field as long as «Ждать отстающее поле» (wait for a lagging field) says, 300 ms by default, instead of giving up the switch. A word finished before the field shows it is decided at its space, as before.
-- In a field KeySwitch cannot read, the word typed after moving the cursor back to the end of the text with the right arrow is corrected again. KeySwitch counts the characters the arrows pass; once none is left after the cursor and a space separates the new word, the word is decided as any other, an early switch and a held Enter included. Stopping before the end, pressing the right arrow past the end, typing right onto the previous word, selecting with Shift+Right or jumping with Up, Down, Home or End still leaves the next word as typed, because what stands before it is unknown there.
-- Switching the layout with Alt+Shift or Ctrl+Shift, or pressing Shift, Ctrl or Alt alone, no longer makes KeySwitch forget the phrase typed before the cursor in a field it cannot read: the next word is decided with that phrase. A shortcut with another key (Ctrl+V), Ctrl+Alt and the Windows key still clear it.
+- Abbreviations (a text expander): a short word you choose (such as `;sig`) followed by a space, punctuation, Enter or Tab is replaced with its text, including multiline text and `{date}`, `{date:YYYY-MM-DD}`, `{time}`, `{datetime}` and `{clipboard}` placeholders (also `{дата}`, `{время}`, `{датавремя}`, `{буфер}`). Manage them in settings under «Сокращения (расширитель текста)» (Обслуживание on Windows and macOS, Автокоррекция on Linux). Abbreviations starting with punctuation also match in the other layout (`;sig` as `жышп`), while those starting with a letter or digit match only at a word boundary as typed. Password fields, excluded apps and multiline expansion in terminals are skipped; in Windows 11 Notepad replacement happens directly without synthetic keys or touching the clipboard.
+- Short Russian typos and shifted spaces (with typo correction enabled): common 2–4-letter Russian transpositions (`ен` -> `не`, `тчо` -> `что`, `елси` -> `если`, `блыо` -> `было`, `андо` -> `надо`, `нме` -> `мне`, `иил` -> `или`), strict 4-letter missing-letter slips (`бдут` -> `будут`, `тгда` -> `тогда`) and spaces typed one letter too early or too late (`ест ьвремя` -> `есть время`, `не твремени` -> `нет времени`, `естьв ремя` -> `есть время`) are corrected. Undo restores the original input and remembers it in your personal dictionary.
+- Cross-layout comma and period after an English word before Russian text: `?` (the Russian comma key in the English layout) right after an English word converts to `,` when the next word converts to lowercase Russian (`docker? ghbdtn` -> `docker, привет`, including across waiting words `docker? tot gjnjv` -> `docker, еще потом`), while questions before a capitalized word (`docker? Ghbdtn` -> `docker? Привет`) and manual switches to Russian keep `?`. `/` after an English word converts to `.` before an uppercase converted Russian word (`docker/ Ghbdtn` -> `docker. Привет`), while paths (`src/ ghbdtn`, `src/main/ Ghbdtn`) and URLs (`https://site.com/ Ghbdtn`) stay intact.
+- A single-letter Russian word typed in the English layout after a Latin term is no longer dropped when other words precede it on the same line, and a false early switch on a word ending in a layout-letter punctuation key (`б`, `ю`, `ж`, `э`, `х`, `ъ`) or a hyphenated word settles back cleanly at the boundary or pause.
 
-### Going back to 0.78.0
+### Going back to 0.79.0
 
-- Windows: turn off «Автоматически устанавливать обновления» (install updates automatically) in the settings and install `KeySwitch-Setup-0.78.0-<architecture>.exe` from the [0.78.0 release page](https://github.com/olegius88/keyswitch/releases/tag/v0.78.0).
-- Ubuntu: `sudo apt install --allow-downgrades keyswitch=0.78.0`, then `sudo apt-mark hold keyswitch` so that the system does not update it again.
-- Mac: replace the program with the 0.78.0 archive.
+- Windows: turn off «Автоматически устанавливать обновления» (install updates automatically) in the settings and install `KeySwitch-Setup-0.79.0-<architecture>.exe` from the [0.79.0 release page](https://github.com/olegius88/keyswitch/releases/tag/v0.79.0).
+- Ubuntu: `sudo apt install --allow-downgrades keyswitch=0.79.0`, then `sudo apt-mark hold keyswitch` so that the system does not update it again.
+- Mac: replace the program with the 0.79.0 archive.
 
 ### Model
 

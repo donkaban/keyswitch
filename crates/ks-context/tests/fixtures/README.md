@@ -9,5 +9,8 @@ settle (15.11.2026), the 42 of those rows whose pair the counts leave alive (`Н
 answer again, written back the same way. The features of a token of two or three Russian letters whose Latin reading is a
 common word, with a letter before it and a space or a sign after it, are the Rust code's that added the common-reading head
 (14.11.2026): 7 rows of `predict_synthetic`, written back the same way; their predictions are the installed pair's as
-before. Every other row is still the Python's answer. A prediction is compared only while the installed pair is the one
-that answered it.
+before. The `letter|` features of a one-letter token right after a Latin word or same-line numeric/version tokens are
+the Rust code's that replaced the shared lexical copy with compact, role-free, per-letter-unbiased evidence factored by
+`(after_origin, case, trusted_ru, clause_cyr)` (06.12.2026): 91 rows across `predict` (23), `predict_synthetic` (50) and
+`predict_decisions` (18), with zero non-`letter|` feature or question changes, written back the same way. Every other
+row is still the Python's answer. A prediction is compared only while the installed pair is the one that answered it.

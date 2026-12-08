@@ -7,18 +7,23 @@
 
 use ks_cast::To as _;
 use crate::constants::{
-    CURRENT_PREFIX_FEATURE_VERSION, MAX_PREFIX_CHARACTER_NGRAM_ORDER, MAX_PREFIX_MODEL_BYTES, ORTHO_PREFIX_FEATURE_VERSION, PREFIX_CHARACTER_FEATURE_WEIGHT_CAP,
-    MIN_PREFIX_CONVERSION_THRESHOLD, PREFIX_HEAD_MAX_LENGTH_BUCKET, PREFIX_HEAD_MIN_CHARACTERS, PREFIX_MAX_CHARACTERS, PREFIX_ORTHO_ABSOLUTE_MAX_STEPS,
-    PREFIX_ORTHO_ABSOLUTE_STEP_NATS, PREFIX_ORTHO_BOTH_MAX_STEPS, PREFIX_ORTHO_BOTH_STEP_NATS, PREFIX_ORTHO_LENGTH_BUCKETS, PREFIX_ORTHO_MAX_STEPS,
-    PREFIX_TAIL_MAX_LENGTH_BUCKET, PREFIX_TERM_COUNT_LOG_DIVISOR, TERMS_PREFIX_FEATURE_VERSION, PREFIX_ORTHO_MEAN_BOUND_NATS, PREFIX_ORTHO_STEP_NATS, PREFIX_ORTHO_SUM_BOUND_NATS,
-    PREFIX_ORTHO_WORST_BOUND_NATS, SUPPLEMENTED_PREFIX_FEATURE_VERSION,
+    CURRENT_PREFIX_FEATURE_VERSION, DEFAULT_PREFIX_MIN_CHARACTERS, EARLY_PREFIX_FEATURE_VERSION, MAX_PREFIX_CHARACTER_NGRAM_ORDER, MAX_PREFIX_MODEL_BYTES,
+    MIN_EARLY_PREFIX_LENGTH_THRESHOLD, MIN_PREFIX_CONVERSION_THRESHOLD, ORTHO_PREFIX_FEATURE_VERSION, PREFIX_CHARACTER_FEATURE_WEIGHT_CAP, PREFIX_HEAD_MAX_LENGTH_BUCKET,
+    PREFIX_HEAD_MIN_CHARACTERS,
+    PREFIX_LENGTH_THRESHOLD_BUCKETS, PREFIX_MAX_CHARACTERS, PREFIX_MIN_SUPPORTED_CHARACTERS, PREFIX_ORTHO_ABSOLUTE_MAX_STEPS, PREFIX_ORTHO_ABSOLUTE_STEP_NATS,
+    PREFIX_ORTHO_BOTH_MAX_STEPS, PREFIX_ORTHO_BOTH_STEP_NATS, PREFIX_ORTHO_LENGTH_BUCKETS, PREFIX_ORTHO_MAX_STEPS, PREFIX_ORTHO_MEAN_BOUND_NATS,
+    PREFIX_ORTHO_STEP_NATS, PREFIX_ORTHO_SUM_BOUND_NATS, PREFIX_ORTHO_WORST_BOUND_NATS, PREFIX_TAIL_MAX_LENGTH_BUCKET, PREFIX_TERM_COUNT_LOG_DIVISOR,
+    PREFIX_TERM_MIN_CHARACTERS, PREFIX_V5_COMPLETION_BOUNDS, PREFIX_V5_FREQ_DIFF_MAX_STEP, PREFIX_V5_FREQ_DIFF_STRIDE, PREFIX_V5_FREQUENCY_MAX_STEP,
+    PREFIX_V5_LOW_FREQUENCY_FLOOR, PREFIX_V5_ORTHO_LENGTH_BUCKETS, PREFIX_V5_TERM_COMMON_MAX, PREFIX_V5_TERM_MEDIUM_MAX, PREFIX_V5_TERM_MIN_CHARACTERS,
+    PREFIX_V5_TERM_RARE_MAX, SUPPLEMENTED_PREFIX_FEATURE_VERSION, TERMS_PREFIX_FEATURE_VERSION,
 };
+use ks_backend::FieldRole;
 use ks_lang::early_switch::{PrefixEvidence, PrefixLexicon};
 use crate::context_model::{first_greatest, ContextAction, ContextPrediction, ACTIONS};
 use crate::feature_arena::{with_arena, FeatureArena, StackStr};
 use crate::flat_table::load_artifact;
 use crate::prefix_model::{actions_match, fill_features_with_evidence, finish_load, weight_spec, PrefixInput, PrefixModel, PrefixSide, ARTIFACT_FILE, PREFIX_FEATURE_VERSION};
-use crate::prefix_terms::{PrefixTerms, TermEvidence};
+use crate::prefix_terms::{PrefixTerms, TermEvidence, TermMatch};
 use ks_lang::LoadError;
 use ks_lang::ortho_model::{BOS, Channel, OrthoModel};
 use ks_text::pystr;
@@ -98,14 +103,23 @@ fn add_prefix_char_ngrams(out: &mut FeatureArena, side: &str, text: &str, group:
 fn fill_features_with_readers_and_evidence(
     item: &PrefixInput, sides: [&PrefixSide<'_>; 2], feature_version: i64, readers: PrefixReaders<'_>, evidence: [Option<PrefixEvidence>; 2], out: &mut FeatureArena,
 ) -> Result<(), LoadError> {
-    if feature_version == ORTHO_PREFIX_FEATURE_VERSION.to::<i64>() || feature_version == TERMS_PREFIX_FEATURE_VERSION.to::<i64>() {
+    if feature_version == ORTHO_PREFIX_FEATURE_VERSION.to::<i64>()
+        || feature_version == TERMS_PREFIX_FEATURE_VERSION.to::<i64>()
+        || feature_version == EARLY_PREFIX_FEATURE_VERSION.to::<i64>()
+    {
         let ortho = readers.ortho.ok_or_else(|| LoadError::value("prefix schemas three and four need the orthotactic model"))?;
         if feature_version == ORTHO_PREFIX_FEATURE_VERSION.to::<i64>() {
-            schema_three_inner(item, sides, ortho, evidence, out);
+            schema_three_inner(item, sides, ortho, evidence, &PREFIX_ORTHO_LENGTH_BUCKETS, out);
             return Ok(());
         }
         let terms = readers.terms.ok_or_else(|| LoadError::value("prefix schema four needs the term lists"))?;
-        schema_four(item, sides, ortho, [readers.typed_terms.unwrap_or(terms), terms], evidence, out);
+        if feature_version == EARLY_PREFIX_FEATURE_VERSION.to::<i64>() {
+            schema_five(item, sides, ortho, [readers.typed_terms.unwrap_or(terms), terms], evidence, out);
+            return Ok(());
+        }
+        let _ = schema_four_with(
+            item, sides, ortho, [readers.typed_terms.unwrap_or(terms), terms], evidence, (&PREFIX_ORTHO_LENGTH_BUCKETS, PREFIX_TERM_MIN_CHARACTERS, false), out,
+        );
         return Ok(());
     }
     if feature_version != 1 && feature_version != CURRENT_PREFIX_FEATURE_VERSION.to::<i64>() {
@@ -159,7 +173,7 @@ fn bounded(value: f64, bound: f64) -> f64 {
 /// how much better the other layout's language explains the keys than the typed one's, summed, per key and at the
 /// worst key of each reading, by length.
 fn schema_three_inner(
-    item: &PrefixInput, sides: [&PrefixSide<'_>; 2], ortho: &OrthoModel, evidence: [Option<PrefixEvidence>; 2], out: &mut FeatureArena,
+    item: &PrefixInput, sides: [&PrefixSide<'_>; 2], ortho: &OrthoModel, evidence: [Option<PrefixEvidence>; 2], buckets: &[usize], out: &mut FeatureArena,
 ) -> (Vec<f64>, Vec<f64>) {
     fill_features_with_evidence(item, sides, evidence, out);
     out.retain(|name, _| !name.starts_with("app:") && !name.starts_with("before:word:"));
@@ -173,7 +187,7 @@ fn schema_three_inner(
     if count == 0 {
         return (typed, other);
     }
-    let bucket = PREFIX_ORTHO_LENGTH_BUCKETS.iter().rev().find(|bound| count >= **bound).copied().unwrap_or(PREFIX_ORTHO_LENGTH_BUCKETS[0]);
+    let bucket = buckets.iter().rev().find(|bound| count >= **bound).copied().unwrap_or(buckets[0]);
     let difference = ks_lang::pysum::py_sum(other.iter().copied()) - ks_lang::pysum::py_sum(typed.iter().copied());
     let worst = |values: &[f64]| values.iter().copied().fold(f64::INFINITY, f64::min);
     let step = (difference / PREFIX_ORTHO_STEP_NATS).floor().clamp(-PREFIX_ORTHO_MAX_STEPS.to::<f64>(), PREFIX_ORTHO_MAX_STEPS.to::<f64>());
@@ -214,20 +228,28 @@ fn term_features(out: &mut FeatureArena, name: &str, kind: &str, evidence: Optio
 /// abbreviation (`vgcfgb`, `мпсапи`) reads badly both ways, where a word typed in the wrong layout reads well the other
 /// way. And the longest whole word or term the typed keys start with, with what follows it: `verify|csrf`, `git|rfgrep`.
 /// `terms` are the lists of the reading as typed (its head and tail as well) and of the other reading.
-fn schema_four(
-    item: &PrefixInput, sides: [&PrefixSide<'_>; 2], ortho: &OrthoModel, terms: [&PrefixTerms; 2], evidence: [Option<PrefixEvidence>; 2], out: &mut FeatureArena,
-) {
-    let (typed, other) = schema_three_inner(item, sides, ortho, evidence, out);
+fn is_attested_term(evidence: TermEvidence) -> bool {
+    evidence.count > 0 || evidence.protected
+}
+
+fn schema_four_with(
+    item: &PrefixInput, sides: [&PrefixSide<'_>; 2], ortho: &OrthoModel, terms: [&PrefixTerms; 2], evidence: [Option<PrefixEvidence>; 2],
+    config: (&[usize], usize, bool), out: &mut FeatureArena,
+) -> ([TermMatch; 2], Vec<f64>, Vec<f64>) {
+    let (buckets, term_min_chars, stratify_unattested) = config;
+    let (typed, other) = schema_three_inner(item, sides, ortho, evidence, buckets, out);
     let other_group = 1 - item.source_group;
     let [typed_terms, other_terms] = terms;
-    for (name, text, group, lists) in [("typed", &item.original, item.source_group, typed_terms), ("other", &item.alternative, other_group, other_terms)] {
-        let found = lists.lookup(text, group);
-        term_features(out, name, "exact", found.exact);
-        term_features(out, name, "begins", found.begins);
+    let typed_match = typed_terms.lookup_min(&item.original, item.source_group, term_min_chars);
+    let other_match = other_terms.lookup_min(&item.alternative, other_group, term_min_chars);
+    for (name, found) in [("typed", typed_match), ("other", other_match)] {
+        let keep_base = |ev: &TermEvidence| !stratify_unattested || is_attested_term(*ev);
+        term_features(out, name, "exact", found.exact.filter(keep_base));
+        term_features(out, name, "begins", found.begins.filter(keep_base));
     }
     if !typed.is_empty() {
         let count = typed.len();
-        let bucket = PREFIX_ORTHO_LENGTH_BUCKETS.iter().rev().find(|bound| count >= **bound).copied().unwrap_or(PREFIX_ORTHO_LENGTH_BUCKETS[0]);
+        let bucket = buckets.iter().rev().find(|bound| count >= **bound).copied().unwrap_or(buckets[0]);
         let mean = |values: &[f64]| ks_lang::pysum::py_sum(values.iter().copied()) / count.to::<f64>();
         let (typed_mean, other_mean) = (mean(&typed), mean(&other));
         out.insert("ortho:typed_mean", bounded(typed_mean, PREFIX_ORTHO_MEAN_BOUND_NATS));
@@ -247,7 +269,7 @@ fn schema_four(
         if side.model.frequencies.contains(head) {
             Some(("word", length))
         } else {
-            typed_terms.lookup(head, item.source_group).exact.map(|_| ("term", length))
+            typed_terms.lookup_min(head, item.source_group, term_min_chars).exact.map(|_| ("term", length))
         }
     });
     if let Some((kind, length)) = head {
@@ -257,9 +279,167 @@ fn schema_four(
         if side.index.completions(tail).completions > 0 {
             out.insert("head:tail_continues", 1.0);
         }
-        let found = typed_terms.lookup(tail, item.source_group);
+        let found = typed_terms.lookup_min(tail, item.source_group, term_min_chars);
         if found.exact.is_some() || found.begins.is_some() {
             out.insert("head:tail_term", 1.0);
+        }
+    }
+    ([typed_match, other_match], typed, other)
+}
+
+fn completion_step(count: i64) -> usize {
+    PREFIX_V5_COMPLETION_BOUNDS.iter().position(|&bound| count <= bound).unwrap_or(PREFIX_V5_COMPLETION_BOUNDS.len())
+}
+
+fn frequency_step(max_frequency: i64) -> i64 {
+    max_frequency.max(0).to::<f64>().ln_1p().floor().clamp(0.0, PREFIX_V5_FREQUENCY_MAX_STEP.to::<f64>()).to::<i64>()
+}
+
+fn term_frequency_step(count: u64) -> i64 {
+    count.to::<f64>().ln_1p().floor().clamp(0.0, PREFIX_V5_FREQUENCY_MAX_STEP.to::<f64>()).to::<i64>()
+}
+
+fn freq_diff_step(target_step: i64, source_step: i64) -> i64 {
+    (target_step - source_step)
+        .div_euclid(PREFIX_V5_FREQ_DIFF_STRIDE)
+        .clamp(-PREFIX_V5_FREQ_DIFF_MAX_STEP, PREFIX_V5_FREQ_DIFF_MAX_STEP)
+}
+
+fn term_rarity_tier(evidence: TermEvidence) -> &'static str {
+    if evidence.count == 0 {
+        if evidence.protected { "protected" } else { "unattested" }
+    } else if evidence.count <= PREFIX_V5_TERM_RARE_MAX {
+        "rare"
+    } else if evidence.count <= PREFIX_V5_TERM_MEDIUM_MAX {
+        "medium"
+    } else if evidence.count <= PREFIX_V5_TERM_COMMON_MAX {
+        "common"
+    } else {
+        "very_common"
+    }
+}
+
+fn role_bucket(role: FieldRole) -> &'static str {
+    match role {
+        FieldRole::Code | FieldRole::Terminal => "technical",
+        FieldRole::Text | FieldRole::Search => "prose",
+        FieldRole::Unknown | FieldRole::Password => "unknown",
+    }
+}
+
+/// Bucket index into `length_conversion_thresholds`: `0` for length <= 2, `1` for length 3, `2` for length >= 4.
+#[must_use]
+pub const fn length_threshold_bucket(length: usize) -> usize {
+    if length <= PREFIX_MIN_SUPPORTED_CHARACTERS {
+        0
+    } else if length == PREFIX_MIN_SUPPORTED_CHARACTERS + 1 {
+        1
+    } else {
+        2
+    }
+}
+
+/// Schema five: schema four calibrated across 2–12-letter prefixes with dedicated length-2 orthotactic buckets,
+/// 2-letter term checks stratified by corpus rarity (`unattested` Debian binaries separated from attested/protected
+/// terms and conditioned on field role and preceding script), relative target-vs-source frequency steps, length-2
+/// ambiguity decoupling for 3+ character prefixes, and leading-sign indicators (`,s` for `бы`, `'n` for `эт`).
+fn schema_five(
+    item: &PrefixInput, sides: [&PrefixSide<'_>; 2], ortho: &OrthoModel, terms: [&PrefixTerms; 2], evidence: [Option<PrefixEvidence>; 2], out: &mut FeatureArena,
+) {
+    let ([typed_match, other_match], typed_ortho, other_ortho) = schema_four_with(
+        item, sides, ortho, terms, evidence, (&PREFIX_V5_ORTHO_LENGTH_BUCKETS, PREFIX_V5_TERM_MIN_CHARACTERS, true), out,
+    );
+    let group = item.source_group;
+    let source_text = pystr::casefold_cow(&item.original);
+    let target_text = pystr::casefold_cow(&item.alternative);
+    let char_len = pystr::len(&source_text);
+    let lb = PREFIX_V5_ORTHO_LENGTH_BUCKETS.iter().rev().find(|bound| char_len >= **bound).copied().unwrap_or(PREFIX_V5_ORTHO_LENGTH_BUCKETS[0]);
+    if !typed_ortho.is_empty() {
+        let count = typed_ortho.len().to::<f64>();
+        let typed_sum = ks_lang::pysum::py_sum(typed_ortho.iter().copied());
+        let other_sum = ks_lang::pysum::py_sum(other_ortho.iter().copied());
+        let diff_step = ((other_sum - typed_sum) / PREFIX_ORTHO_STEP_NATS)
+            .floor()
+            .clamp(-PREFIX_ORTHO_MAX_STEPS.to::<f64>(), PREFIX_ORTHO_MAX_STEPS.to::<f64>())
+            .to::<i64>();
+        let typed_step = absolute_step(typed_sum / count, PREFIX_ORTHO_ABSOLUTE_STEP_NATS, PREFIX_ORTHO_ABSOLUTE_MAX_STEPS);
+        let other_step = absolute_step(other_sum / count, PREFIX_ORTHO_ABSOLUTE_STEP_NATS, PREFIX_ORTHO_ABSOLUTE_MAX_STEPS);
+        out.insert_fmt(format_args!("v5:ortho_step:{group}:{lb}:{diff_step}"), 1.0);
+        out.insert_fmt(format_args!("v5:ortho_typed_step:{group}:{lb}:{typed_step}"), 1.0);
+        out.insert_fmt(format_args!("v5:ortho_other_step:{group}:{lb}:{other_step}"), 1.0);
+    }
+    let src_side = sides[usize::from(group == 1)];
+    let tgt_side = sides[usize::from(group != 1)];
+    let src_ev = evidence[0].unwrap_or_else(|| src_side.index.completions(&source_text));
+    let tgt_ev = evidence[1].unwrap_or_else(|| tgt_side.index.completions(&target_text));
+    let src_step = completion_step(src_ev.completions);
+    let tgt_step = completion_step(tgt_ev.completions);
+    let src_fstep = frequency_step(src_ev.maximum_frequency);
+    let tgt_fstep = frequency_step(tgt_ev.maximum_frequency);
+    out.insert_fmt(format_args!("v5:dir_len:{group}:{lb}"), 1.0);
+    out.insert_fmt(format_args!("v5:src_comp:{group}:{lb}:{src_step}"), 1.0);
+    out.insert_fmt(format_args!("v5:tgt_comp:{group}:{lb}:{tgt_step}"), 1.0);
+    out.insert_fmt(format_args!("v5:src_freq:{group}:{lb}:{src_fstep}"), 1.0);
+    out.insert_fmt(format_args!("v5:tgt_freq:{group}:{lb}:{tgt_fstep}"), 1.0);
+    out.insert_fmt(format_args!("v5:freq_diff:{group}:{lb}:{}", freq_diff_step(tgt_fstep, src_fstep)), 1.0);
+    if src_ev.completions == 0 {
+        out.insert_fmt(format_args!("v5:src_zero_tgt:{group}:{lb}:{tgt_step}"), 1.0);
+        if tgt_ev.completions == 0 {
+            out.insert_fmt(format_args!("v5:both_empty:{group}:{lb}"), 1.0);
+        }
+    } else if src_ev.maximum_frequency <= PREFIX_V5_LOW_FREQUENCY_FLOOR {
+        out.insert_fmt(format_args!("v5:src_low_freq:{group}:{lb}:{tgt_step}"), 1.0);
+    }
+    if src_ev.known {
+        out.insert_fmt(format_args!("v5:src_known:{group}:{lb}"), 1.0);
+    }
+    if tgt_ev.known {
+        out.insert_fmt(format_args!("v5:tgt_known:{group}:{lb}"), 1.0);
+    }
+    let last_word = item.field.before.split(|c: char| !c.is_alphabetic()).rfind(|part| !part.is_empty());
+    let prev_script = match last_word {
+        None => "none",
+        Some(word) if word.chars().any(|c| ('а'..='я').contains(&c) || ('А'..='Я').contains(&c) || c == 'ё' || c == 'Ё') => "cyr",
+        Some(word) if word.chars().any(|c| c.is_ascii_alphabetic()) => "lat",
+        Some(_) => "other",
+    };
+    let role = role_bucket(item.field.role);
+    for (kind, found) in [("exact", typed_match.exact), ("begins", typed_match.begins)] {
+        if let Some(ev) = found {
+            if is_attested_term(ev) {
+                out.insert_fmt(format_args!("v5:src_{kind}_term:{group}:{lb}"), 1.0);
+                out.insert_fmt(format_args!("v5:src_{kind}_tier:{group}:{lb}:{}", term_rarity_tier(ev)), 1.0);
+            } else {
+                out.insert_fmt(format_args!("v5:src_unattested:{group}:{lb}:{kind}:{role}"), 1.0);
+            }
+        }
+    }
+    for (kind, found) in [("exact", other_match.exact), ("begins", other_match.begins)] {
+        if let Some(ev) = found {
+            out.insert_fmt(format_args!("v5:tgt_{kind}_tier:{group}:{lb}:{}", term_rarity_tier(ev)), 1.0);
+        }
+    }
+    if src_ev.completions == 0 {
+        let term_count = typed_match.exact.map_or(0, |ev| ev.count).max(typed_match.begins.map_or(0, |ev| ev.count));
+        if term_count > 0 {
+            out.insert_fmt(format_args!("v5:term_freq_diff:{group}:{lb}:{}", freq_diff_step(tgt_fstep, term_frequency_step(term_count))), 1.0);
+        }
+    }
+    if tgt_ev.completions == 0 {
+        let other_term_count = other_match.exact.map_or(0, |ev| ev.count).max(other_match.begins.map_or(0, |ev| ev.count));
+        if other_term_count > 0 {
+            out.insert_fmt(format_args!("v5:tgt_term_freq_diff:{group}:{lb}:{}", freq_diff_step(term_frequency_step(other_term_count), src_fstep)), 1.0);
+        }
+    }
+    if source_text.chars().next().is_some_and(|ch| !ch.is_alphabetic()) {
+        out.insert_fmt(format_args!("v5:leading_sign:{group}:{lb}"), 1.0);
+    }
+    out.insert_fmt(format_args!("v5:prev_script:{group}:{lb}:{prev_script}"), 1.0);
+    if src_ev.completions == 0 {
+        out.insert_fmt(format_args!("v5:src_zero_prev:{group}:{lb}:{prev_script}"), 1.0);
+        if let Some((head2_end, _)) = source_text.char_indices().nth(PREFIX_MIN_SUPPORTED_CHARACTERS) {
+            let head2 = source_text.get(..head2_end).expect("char boundary from char_indices");
+            out.insert_fmt(format_args!("v5:clear_head2:{group}:{head2}"), 1.0);
         }
     }
 }
@@ -274,6 +454,11 @@ pub struct VersionedPrefixModel {
     /// The prefix index lexicon named by the artifact (`prefix_lexicon`), when declared; absent falls back to
     /// [`prefix_lexicon_of`].
     pub lexicon: Option<PrefixLexicon>,
+    /// Fewest characters this model was fitted to score (`minimum_prefix_characters`); absent defaults to `4`.
+    pub minimum_characters: Option<usize>,
+    /// Optional per-length-bucket (`[len<=2, len==3, len>=4]`) and per-direction (`[en, ru]`) conversion thresholds
+    /// (`length_conversion_thresholds`).
+    pub length_thresholds: Option<[[f64; 2]; PREFIX_LENGTH_THRESHOLD_BUCKETS]>,
 }
 
 impl VersionedPrefixModel {
@@ -305,8 +490,9 @@ impl VersionedPrefixModel {
             fill_features_with_readers_and_evidence(item, sides, self.feature_version, readers, evidence, arena)?;
             Ok(self.model.predict_arena(arena))
         })?;
-        if self.thresholds.is_some() && ACTIONS[first_greatest(&prediction.probabilities)] == ContextAction::Convert {
-            prediction.action = if prediction.probability >= self.threshold_for(item.source_group) { ContextAction::Convert } else { ContextAction::Wait };
+        if (self.length_thresholds.is_some() || self.thresholds.is_some()) && ACTIONS[first_greatest(&prediction.probabilities)] == ContextAction::Convert {
+            let threshold = self.threshold_for_length(item.source_group, pystr::len(&item.original));
+            prediction.action = if prediction.probability >= threshold { ContextAction::Convert } else { ContextAction::Wait };
         }
         Ok(prediction)
     }
@@ -323,6 +509,21 @@ impl VersionedPrefixModel {
         self.thresholds()[usize::from(source_group == 1)]
     }
 
+    /// The threshold a prefix of `length` characters typed in `source_group` converts at.
+    #[must_use]
+    pub fn threshold_for_length(&self, source_group: i64, length: usize) -> f64 {
+        match self.length_thresholds {
+            Some(table) => table[length_threshold_bucket(length)][usize::from(source_group == 1)],
+            None => self.threshold_for(source_group),
+        }
+    }
+
+    /// Fewest characters the engine should offer this model (`4` for legacy artifacts).
+    #[must_use]
+    pub fn minimum_characters(&self) -> usize {
+        self.minimum_characters.unwrap_or(DEFAULT_PREFIX_MIN_CHARACTERS)
+    }
+
     /// Whether the schema reads the keys with the orthotactic models, so the model answers only beside them.
     #[must_use]
     pub fn needs_ortho(&self) -> bool {
@@ -332,7 +533,7 @@ impl VersionedPrefixModel {
     /// Whether the schema reads the term lists, so the model answers only beside them.
     #[must_use]
     pub fn needs_terms(&self) -> bool {
-        self.feature_version == TERMS_PREFIX_FEATURE_VERSION.to::<i64>()
+        self.feature_version == TERMS_PREFIX_FEATURE_VERSION.to::<i64>() || self.feature_version == EARLY_PREFIX_FEATURE_VERSION.to::<i64>()
     }
 
     /// The words its prefix index holds (`Resources::prefix_index`). When the artifact names `prefix_lexicon`
@@ -351,7 +552,11 @@ impl VersionedPrefixModel {
         let feature_version = payload
             .get("feature_version")
             .and_then(Value::as_i64)
-            .filter(|&found| [PREFIX_FEATURE_VERSION, CURRENT_PREFIX_FEATURE_VERSION, ORTHO_PREFIX_FEATURE_VERSION, TERMS_PREFIX_FEATURE_VERSION].iter().any(|known| found == known.to::<i64>()));
+            .filter(|&found| {
+                [PREFIX_FEATURE_VERSION, CURRENT_PREFIX_FEATURE_VERSION, ORTHO_PREFIX_FEATURE_VERSION, TERMS_PREFIX_FEATURE_VERSION, EARLY_PREFIX_FEATURE_VERSION]
+                    .iter()
+                    .any(|known| found == known.to::<i64>())
+            });
         let (true, Some(feature_version)) = (payload.get("kind").and_then(Value::as_str) == Some("keyswitch.prefix-policy") && actions_match(payload), feature_version) else {
             return Err(unsupported());
         };
@@ -366,11 +571,20 @@ impl VersionedPrefixModel {
         }
         let thresholds = direction_thresholds(payload.get("conversion_thresholds"))?;
         let lexicon = declared_lexicon(payload.get("prefix_lexicon"))?;
+        let minimum_characters = declared_minimum_characters(payload.get("minimum_prefix_characters"))?;
+        let length_thresholds = declared_length_thresholds(payload.get("length_conversion_thresholds"))?;
         let loaded = finish_load(artifact, feature_version, &format!("prefix-v{feature_version}-"))?;
         if thresholds.is_some_and(|both| both[0].max(both[1]).total_cmp(&loaded.model.conversion_threshold).is_ne()) {
             return Err(LoadError::value("inconsistent prefix thresholds"));
         }
-        Ok(VersionedPrefixModel { model: loaded.model, feature_version: loaded.feature_version, thresholds, lexicon })
+        Ok(VersionedPrefixModel {
+            model: loaded.model,
+            feature_version: loaded.feature_version,
+            thresholds,
+            lexicon,
+            minimum_characters,
+            length_thresholds,
+        })
     }
 
     /// `VersionedPrefixModel.default()`: the installed prefix artifact in whichever schema it was accepted, or none.
@@ -399,6 +613,30 @@ fn declared_lexicon<'a, D: serde::Deserializer<'a>>(found: Option<D>) -> Result<
     match <String as serde::Deserialize>::deserialize(found).ok().and_then(|name| PrefixLexicon::named(&name)) {
         Some(lexicon) => Ok(Some(lexicon)),
         None => Err(LoadError::value("unsupported prefix lexicon")),
+    }
+}
+
+/// `minimum_prefix_characters`, when declared (`2..=PREFIX_MAX_CHARACTERS`).
+fn declared_minimum_characters<'a, D: serde::Deserializer<'a>>(found: Option<D>) -> Result<Option<usize>, LoadError> {
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    match <usize as serde::Deserialize>::deserialize(found) {
+        Ok(minimum) if (PREFIX_MIN_SUPPORTED_CHARACTERS..=PREFIX_MAX_CHARACTERS).contains(&minimum) => Ok(Some(minimum)),
+        _ => Err(LoadError::value("unsupported prefix minimum length")),
+    }
+}
+
+/// `length_conversion_thresholds`, when declared: three `[en, ru]` pairs for lengths `<=2`, `3`, and `>=4`.
+fn declared_length_thresholds<'a, D: serde::Deserializer<'a>>(
+    found: Option<D>,
+) -> Result<Option<[[f64; 2]; PREFIX_LENGTH_THRESHOLD_BUCKETS]>, LoadError> {
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    match <[[f64; 2]; PREFIX_LENGTH_THRESHOLD_BUCKETS] as serde::Deserialize>::deserialize(found) {
+        Ok(table) if table.iter().flatten().all(|value| (MIN_EARLY_PREFIX_LENGTH_THRESHOLD..=1.0).contains(value)) => Ok(Some(table)),
+        _ => Err(LoadError::value("unsafe prefix threshold")),
     }
 }
 
@@ -472,5 +710,8 @@ mod tests {
             declared["prefix_lexicon"] = bad;
             assert!(loaded(&declared).is_err());
         }
+        let mut v3 = loaded(&real()).unwrap();
+        v3.feature_version = ORTHO_PREFIX_FEATURE_VERSION.to::<i64>();
+        assert!(v3.needs_ortho() && !v3.needs_terms());
     }
 }

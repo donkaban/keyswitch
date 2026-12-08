@@ -103,7 +103,12 @@ impl SettingsStore {
     /// `SettingsStore(path)`: the file is read at once (`config_dir()/config.json` for `None`).
     #[must_use]
     pub fn new(path: Option<PathBuf>) -> SettingsStore {
-        let defaults = default_settings(None);
+        Self::with_defaults(path, default_settings(None))
+    }
+
+    /// A store backed by `defaults` instead of this platform's shipped table (used by trace replay for older schemas).
+    #[must_use]
+    pub fn with_defaults(path: Option<PathBuf>, defaults: SettingsData) -> SettingsStore {
         let store = SettingsStore {
             path: path.unwrap_or_else(|| config_dir().join(SETTINGS_FILE_NAME)),
             state: Mutex::new(Data { data: defaults.clone(), unreadable: None }),

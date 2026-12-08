@@ -580,6 +580,16 @@ impl EngineCore {
             } else if Self::layout_dependent(&event) {
                 self.symbol_strokes.push(event.clone());
             }
+            if let Some(mut pending) = self.pending_boundary_sign.take()
+                && pending.space.is_none()
+                && event.character == " "
+                && i64::from(event.group) == pending.source_group
+                && self.monotonic() <= pending.deadline
+                && pending.window == self.focus_or_zero()
+            {
+                pending.space = Some(event.clone());
+                self.pending_boundary_sign = Some(pending);
+            }
             if self.pause_reaches_past(std::slice::from_ref(&event)) {
                 self.extend_last_committed(std::slice::from_ref(&event));
             } else {
@@ -623,11 +633,13 @@ impl EngineCore {
                 // "@" typed in the US layout but meant as the RU quote, or the
                 // other way round: what it is depends on the word that follows,
                 // so it waits here until that word is decided (mention_head).
+                self.pending_boundary_sign = None;
                 self.symbol_strokes.push(event.clone());
                 return Ok(());
             }
             // A leading digit or path marker belongs to the token too:
             // `2ghbdtn` must not be seen as the unrelated word `ghbdtn`.
+            self.pending_boundary_sign = None;
             self.begin_word(&event);
             self.source_group = i64::from(event.group);
             self.strokes.push(event.clone());

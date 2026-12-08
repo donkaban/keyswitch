@@ -102,7 +102,7 @@ fn schema_four_reads_the_lists_both_readings_scores_and_a_word_at_the_start() {
 #[test]
 fn a_model_of_schema_four_answers_only_with_the_term_lists() {
     let model = ks_context::prefix_model::PrefixModel { weights: ks_context::flat_table::WeightTable::from_entries(vec![("bias", [0.0, 5.43, 0.0, 0.0])]), version: "prefix-v4-000000000000".to_owned(), conversion_threshold: 0.99 };
-    let model = VersionedPrefixModel { model, feature_version: 4, thresholds: None, lexicon: None };
+    let model = VersionedPrefixModel { model, feature_version: 4, thresholds: None, lexicon: None, minimum_characters: None, length_thresholds: None };
     assert!(model.needs_ortho() && model.needs_terms());
     // Its index holds every word of the language model, as it was trained.
     assert_eq!(model.prefix_lexicon(), PrefixLexicon::Held);
@@ -116,4 +116,170 @@ fn a_model_of_schema_four_answers_only_with_the_term_lists() {
     let terms = PrefixTerms::default();
     let answer = model.predict_with_readers(&item, sides, PrefixReaders { ortho: Some(&ortho), terms: Some(&terms), typed_terms: None }).expect("an answer");
     assert!((answer.probability - 0.987).abs() < 0.001);
+}
+
+#[test]
+fn schema_five_scores_short_prefixes_and_per_length_thresholds() {
+    use ks_context::context_model::ContextAction;
+    use ks_context::prefix_schema::length_threshold_bucket;
+    use sha2::{Digest as _, Sha256};
+
+    assert_eq!((length_threshold_bucket(1), length_threshold_bucket(2), length_threshold_bucket(3), length_threshold_bucket(4), length_threshold_bucket(9)), (0, 0, 1, 2, 2));
+
+    let folder = std::env::temp_dir().join(format!("ks-prefix-terms-v5-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let v5_table = r#"{"cyrillic": {"бд": 3, "лямбду": 7, "руддщ": 2}, "english": {}, "latin": {"cntk": 5, "ghbdtn": 12, "github": 100, "gitlab": 30, "Git": 9, "grep": 1000, "python": 9000}, "russian": {}}"#;
+    std::fs::write(folder.join("context-term-frequency.json"), v5_table).expect("a table");
+    let tables = TermTables::load(&folder).expect("the tables");
+    let _ = std::fs::remove_dir_all(&folder);
+    let terms = PrefixTerms::build(["kubectl", "go", "vtysh"].into_iter(), ["git", "kubectl"].into_iter(), tables.term("latin"), tables.term("cyrillic"), known);
+    assert_eq!(terms.lookup_min("g", 0, 2), TermMatch::default());
+    assert_eq!(terms.lookup_min("go", 0, 2).exact.map(|ev| ev.identifier), Some(true));
+    assert_eq!(terms.lookup_min("gi", 0, 2).begins.map(|ev| ev.count), Some(100));
+    assert_eq!(terms.lookup_min("бд", 1, 2).exact.map(|ev| ev.count), Some(3));
+    assert_eq!(terms.lookup_min("ля", 1, 2).begins.map(|ev| ev.count), Some(7));
+    assert_eq!(terms.lookup_min("github", 0, 2).exact.map(|ev| ev.count), Some(100));
+
+    let resources = Resources::new(resources());
+    let (en, ru) = (resources.engine_language_model("en_US").expect("en"), resources.engine_language_model("ru_RU").expect("ru"));
+    let (en_index, ru_index) = (resources.prefix_index(&en, PrefixLexicon::Held), resources.prefix_index(&ru, PrefixLexicon::Held));
+    let sides = [&PrefixSide { index: &en_index, model: &en }, &PrefixSide { index: &ru_index, model: &ru }];
+    let ortho = OrthoModel::load(&artifact_path(resources.resource_dir()), None, None, Some(resources)).expect("ortho");
+    let readers = PrefixReaders { ortho: Some(&ortho), terms: Some(&terms), typed_terms: None };
+
+    let features_role = |orig: &str, alt: &str, group: i64, before: &str, role: ks_backend::FieldRole| {
+        let mut field = FieldContext::new("Editor", "1");
+        field.before = before.to_owned();
+        field.role = role;
+        features_with_readers(&PrefixInput { original: orig.to_owned(), alternative: alt.to_owned(), source_group: group, field }, sides, 5, readers).expect("v5")
+    };
+    let features = |orig: &str, alt: &str, group: i64, before: &str| features_role(orig, alt, group, before, ks_backend::FieldRole::Unknown);
+
+    let sign = features(",s", "бы", 0, "");
+    assert_eq!(sign.get("v5:leading_sign:0:2"), Some(&1.0));
+    assert_eq!(sign.get("v5:prev_script:0:2:none"), Some(&1.0));
+    assert!(sign.contains_key("v5:src_zero_prev:0:2:none"));
+    assert!(sign.contains_key("v5:tgt_known:0:2"));
+    assert!(sign.keys().any(|key| key.starts_with("v5:freq_diff:0:2:")));
+    assert!(sign.keys().any(|key| key.starts_with("v5:ortho_step:0:2:")));
+    assert!(sign.keys().any(|key| key.starts_with("v5:ortho_typed_step:0:2:")));
+    assert!(sign.keys().any(|key| key.starts_with("v5:ortho_other_step:0:2:")));
+
+    // Unattested identifier (`go` without corpus count) emits a single role-conditioned feature, not `term:typed:exact`.
+    let term2 = features("go", "пщ", 0, "привет ");
+    assert_eq!(term2.get("v5:src_known:0:2"), Some(&1.0));
+    assert_eq!(term2.get("v5:src_unattested:0:2:exact:unknown"), Some(&1.0));
+    assert!(!term2.contains_key("v5:src_exact_term:0:2") && !term2.contains_key("term:typed:exact"));
+    assert_eq!(term2.get("v5:prev_script:0:2:cyr"), Some(&1.0));
+
+    // Unattested Debian binary prefix (`vty` -> `vtysh`): single role-conditioned feature + `clear_head2`, no `term_freq_diff` duplication.
+    let vty_prose = features_role("vty", "мен", 0, "для ", ks_backend::FieldRole::Text);
+    assert_eq!(vty_prose.get("v5:src_unattested:0:3:begins:prose"), Some(&1.0));
+    assert!(!vty_prose.contains_key("term:typed:begins") && !vty_prose.contains_key("term:typed:begins:identifier"));
+    assert!(!vty_prose.keys().any(|key| key.starts_with("v5:term_freq_diff:")));
+    assert_eq!(vty_prose.get("v5:clear_head2:0:vt"), Some(&1.0));
+
+    let vty_term = features_role("vty", "мен", 0, "$ ", ks_backend::FieldRole::Terminal);
+    assert_eq!(vty_term.get("v5:src_unattested:0:3:begins:technical"), Some(&1.0));
+
+    // Attested term with `src_ev.completions == 0` emits `v5:term_freq_diff` against target lexicon frequency.
+    let cntk_att = features("cntk", "стел", 0, "");
+    assert_eq!(cntk_att.get("v5:src_exact_tier:0:4:rare"), Some(&1.0));
+    assert!(cntk_att.keys().any(|key| key.starts_with("v5:term_freq_diff:0:4:")));
+
+    // Attested and protected rarity tiers (protected, rare, medium, common, very_common) + target-side tiers (incl. unattested).
+    let term_begin = features("gi", "пш", 0, "hello ");
+    assert_eq!(term_begin.get("v5:src_begins_term:0:2"), Some(&1.0));
+    assert_eq!(term_begin.get("v5:src_begins_tier:0:2:medium"), Some(&1.0));
+    assert_eq!(term_begin.get("term:typed:begins"), Some(&1.0));
+    assert_eq!(term_begin.get("v5:prev_script:0:2:lat"), Some(&1.0));
+
+    let git_rare = features("git", "пше", 0, "");
+    assert_eq!(git_rare.get("v5:src_exact_tier:0:3:rare"), Some(&1.0));
+    assert_eq!(git_rare.get("v5:src_exact_term:0:3"), Some(&1.0));
+    let kube_prot = features("kubectl", "лгиусед", 0, "");
+    assert_eq!(kube_prot.get("v5:src_exact_tier:0:6:protected"), Some(&1.0));
+    let grep_common = features("grep", "пкуз", 0, "");
+    assert_eq!(grep_common.get("v5:src_exact_tier:0:4:common"), Some(&1.0));
+    let py_very = features("python", "знерщт", 0, "");
+    assert_eq!(py_very.get("v5:src_exact_tier:0:6:very_common"), Some(&1.0));
+    let cyr_to_py = features("знер", "pyth", 1, "");
+    assert_eq!(cyr_to_py.get("v5:tgt_begins_tier:1:4:very_common"), Some(&1.0));
+    let cyr_to_cntk = features("стел", "cntk", 1, "");
+    assert_eq!(cyr_to_cntk.get("v5:tgt_exact_tier:1:4:rare"), Some(&1.0));
+    assert!(cyr_to_cntk.keys().any(|key| key.starts_with("v5:tgt_term_freq_diff:1:4:")));
+    let cyr_to_vty = features("мен", "vty", 1, "");
+    assert_eq!(cyr_to_vty.get("v5:tgt_begins_tier:1:3:unattested"), Some(&1.0));
+
+    let both_zero = features("xqzv", "чйям", 0, "αβγ ");
+    assert_eq!(both_zero.get("v5:both_empty:0:4"), Some(&1.0));
+    assert_eq!(both_zero.get("v5:clear_head2:0:xq"), Some(&1.0));
+    assert_eq!(both_zero.get("v5:prev_script:0:4:other"), Some(&1.0));
+
+    let cyr_low = features("ьщ", "mo", 1, "Ёлка ");
+    assert_eq!(cyr_low.get("v5:prev_script:1:2:cyr"), Some(&1.0));
+    let low_idx = ks_lang::early_switch::PrefixIndex::new(["ьюри"], std::sync::Arc::new(ks_lang::tables::WordTable::default()));
+    let low_sides = [&PrefixSide { index: &en_index, model: &en }, &PrefixSide { index: &low_idx, model: &ru }];
+    let mut low_field = FieldContext::new("Editor", "1");
+    low_field.before = "текст ".to_owned();
+    let low_freq = features_with_readers(
+        &PrefixInput { original: "ьюри".to_owned(), alternative: "m.hb".to_owned(), source_group: 1, field: low_field },
+        low_sides,
+        5,
+        readers,
+    )
+    .expect("v5 low");
+    assert!(low_freq.keys().any(|key| key.starts_with("v5:src_low_freq:1:4:")));
+
+    // Also cover high completion count (> 50), uppercase `Ё` and lowercase `ё` Cyrillic context & empty input.
+    let big = features("in", "шт", 0, "Абв ");
+    assert_eq!(big.get("v5:src_comp:0:2:6"), Some(&1.0));
+    let yo_upper = features("in", "шт", 0, "Ё ");
+    assert_eq!(yo_upper.get("v5:prev_script:0:2:cyr"), Some(&1.0));
+    let yo_lower = features("in", "шт", 0, "ё ");
+    assert_eq!(yo_lower.get("v5:prev_script:0:2:cyr"), Some(&1.0));
+    let _ = features("", "", 0, "123 ");
+
+    // Load & validate schema 5 artifact with minimum_prefix_characters and length_conversion_thresholds.
+    let weights_json = r#"{"bias":[0.0,6.5,0.0,0.0]}"#;
+    let digest = format!("{:x}", Sha256::digest(weights_json.as_bytes()));
+    let version = format!("prefix-v5-{}", digest.get(..12).unwrap_or_default());
+    let write_and_load = |extra: &str| {
+        static IDX: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!("ks-pv5-{}-{}.json", std::process::id(), IDX.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let raw = format!(
+            r#"{{"actions":["keep","convert","wait","suggest"],"conversion_threshold":0.999,"conversion_thresholds":[0.999,0.999],"feature_version":5,"kind":"keyswitch.prefix-policy","prefix_feature_version":5,"version":"{version}","weights":{weights_json},"weights_sha256":"{digest}"{extra}}}"#
+        );
+        std::fs::write(&path, raw).unwrap();
+        let res = VersionedPrefixModel::load(&path);
+        let _ = std::fs::remove_file(&path);
+        res
+    };
+
+    let model = write_and_load(r#","minimum_prefix_characters":2,"length_conversion_thresholds":[[0.999,0.9999],[0.9,0.985],[0.9,0.95]]"#).expect("valid v5");
+    assert_eq!(model.minimum_characters(), 2);
+    assert!(model.needs_ortho() && model.needs_terms());
+    assert_eq!(model.prefix_lexicon(), PrefixLexicon::Held);
+    assert!((model.threshold_for_length(0, 2) - 0.999).abs() < 1e-12);
+    assert!((model.threshold_for_length(1, 2) - 0.9999).abs() < 1e-12);
+    assert!((model.threshold_for_length(0, 3) - 0.9).abs() < 1e-12);
+    assert!((model.threshold_for_length(1, 3) - 0.985).abs() < 1e-12);
+    assert!((model.threshold_for_length(0, 4) - 0.9).abs() < 1e-12);
+    assert!((model.threshold_for_length(1, 4) - 0.95).abs() < 1e-12);
+
+    // softmax([0, 6.5, 0, 0])[1] ≈ 0.9955 -> waits at len=2 (0.999), converts at len=3 (0.9).
+    let pred2 = model.predict_with_readers(&PrefixInput { original: ",s".to_owned(), alternative: "бы".to_owned(), source_group: 0, field: FieldContext::new("Editor", "1") }, sides, readers).expect("p2");
+    assert_eq!(pred2.action, ContextAction::Wait);
+    let pred3 = model.predict_with_readers(&PrefixInput { original: "ghb".to_owned(), alternative: "при".to_owned(), source_group: 0, field: FieldContext::new("Editor", "1") }, sides, readers).expect("p3");
+    assert_eq!(pred3.action, ContextAction::Convert);
+
+    let default_min = write_and_load("").expect("defaults ok");
+    assert_eq!(default_min.minimum_characters(), 4);
+    assert!((default_min.threshold_for_length(0, 2) - 0.999).abs() < 1e-12);
+
+    assert!(write_and_load(r#","minimum_prefix_characters":1"#).is_err());
+    assert!(write_and_load(r#","minimum_prefix_characters":13"#).is_err());
+    assert!(write_and_load(r#","length_conversion_thresholds":[[0.84,0.99],[0.99,0.99],[0.99,0.99]]"#).is_err());
+    assert!(write_and_load(r#","length_conversion_thresholds":[[0.5,0.99],[0.99,0.99],[0.99,0.99]]"#).is_err());
+    assert!(write_and_load(r#","length_conversion_thresholds":"bad""#).is_err());
 }

@@ -60,7 +60,7 @@ fn a_window_that_answers_slowly_still_answers_its_layout_and_its_application() {
 /// A prefix model of schema four: it answers only beside the term lists, which `needs_terms` says.
 fn schema_four() -> Arc<VersionedPrefixModel> {
     let model = PrefixModel { weights: WeightTable::from_entries(vec![("bias", [0.0, 5.43, 0.0, 0.0])]), version: "prefix-v4-000000000000".to_owned(), conversion_threshold: 0.99 };
-    Arc::new(VersionedPrefixModel { model, feature_version: 4, thresholds: None, lexicon: None })
+    Arc::new(VersionedPrefixModel { model, feature_version: 4, thresholds: None, lexicon: None, minimum_characters: None, length_thresholds: None })
 }
 
 #[test]

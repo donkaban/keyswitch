@@ -7,7 +7,9 @@ use ks_context::context_policy::{caret_lag, typed_short_of};
 use ks_context::prefix_model::{PrefixInput, PrefixSide};
 use ks_context::prefix_schema::PrefixReaders;
 use ks_context::prefix_terms::PrefixTerms;
-use ks_context::typo_correction::{corrected_keys, known_elsewhere, written_section};
+use ks_context::constants::{TYPO_RUSSIAN_LOCALE, TYPO_SHORT_OTHER_LATIN_MIN_COUNT};
+use ks_context::typo_correction::{corrected_keys, known_elsewhere, written_section, Reason, ShiftDirection};
+use ks_lang::constants::{SYNTHETIC_FREQUENCY_DIVISOR, SYNTHETIC_FREQUENCY_FLOOR};
 use ks_lang::early_switch::{early_switch_decision, EarlySwitchDecision, EarlySwitchPolicy, PrefixScorer};
 use serde_json::json;
 
@@ -30,6 +32,18 @@ impl EngineCore {
             EARLY_SWITCH_MIN_LENGTH_SETTING_MIN, EARLY_SWITCH_MIN_LENGTH_SETTING_MAX,
         ).to::<i64>();
         EarlySwitchPolicy { minimum_length: minimum.to::<usize>(), ..EarlySwitchPolicy::default() }
+    }
+
+    fn effective_early_min_length(&self, policy: &EarlySwitchPolicy) -> usize {
+        let floor = if self.flag("detection.context_aware", true)
+            && matches!(self.text_setting("detection.context_policy", "assist").as_str(), "assist")
+            && let Some(model) = self.prefix_model.as_ref()
+        {
+            model.minimum_characters()
+        } else {
+            EARLY_SWITCH_FALLBACK_MIN_LENGTH
+        };
+        policy.minimum_length.max(floor)
     }
 
     /// Switch the layout as soon as the typed prefix proves it wrong.
@@ -57,7 +71,8 @@ impl EngineCore {
             return Ok(());
         }
         let policy = self.early_switch_policy();
-        if self.strokes.len() < policy.minimum_length {
+        let effective_min = self.effective_early_min_length(&policy);
+        if self.strokes.len() < effective_min {
             return Ok(());
         }
         let source_group = self.source_group;
@@ -67,12 +82,13 @@ impl EngineCore {
         let strokes = self.strokes.clone();
         let original = text_for_group(&strokes, source_group);
         let alternatives = self.alternatives_of(&strokes, source_group);
+        let baseline_policy = EarlySwitchPolicy { minimum_length: policy.minimum_length.max(EARLY_SWITCH_FALLBACK_MIN_LENGTH), ..policy };
         let mut decision = {
             let indexes: Vec<(i64, &PrefixIndex)> = self.prefix_indexes.iter().enumerate().map(|(group, index)| (group.to::<i64>(), &**index)).collect();
             let scorers: Vec<(i64, &dyn PrefixScorer)> =
                 self.models.iter().enumerate().map(|(group, model)| -> (i64, &dyn PrefixScorer) { (group.to::<i64>(), &**model) }).collect();
             let texts: Vec<(i64, &str)> = alternatives.iter().map(|(group, text)| (*group, text.as_str())).collect();
-            early_switch_decision(&indexes, &scorers, &original, &texts, source_group, &policy)
+            early_switch_decision(&indexes, &scorers, &original, &texts, source_group, &baseline_policy)
         };
         let application = self.backend.active_application();
         let mut excluded = self.application_excluded(&application);
@@ -91,7 +107,7 @@ impl EngineCore {
         } else if !excluded {
             (decision, confidence) = self.decide_prefix(decision, field.as_ref())?;
         }
-        if strokes.len() == policy.minimum_length || decision.should_switch {
+        if strokes.len() == effective_min || decision.should_switch {
             self.log_early_switch(&decision, &policy, &application, excluded);
         }
         if !decision.should_switch || excluded {
@@ -233,7 +249,11 @@ impl EngineCore {
         }
         let length = pystr::len(&baseline.original);
         let upper_after_first = |text: &str| text.chars().skip(1).any(ks_text::ucd::isupper);
-        let supported = (PREFIX_MIN_CHARACTERS..=PREFIX_MAX_CHARACTERS).contains(&length)
+        // A schema that reads the keys with the orthotactic models, or the term lists, answers only beside them.
+        let terms = self.prefix_model.as_ref().filter(|model| model.needs_terms()).and_then(|_| self.prefix_terms());
+        let usable = self.prefix_model.as_ref().filter(|model| prefix_model_usable(model, self.context_policy.ortho.is_some(), terms.is_some()));
+        let model_min = usable.map_or(PREFIX_MIN_CHARACTERS, |model| model.minimum_characters());
+        let supported = (model_min..=PREFIX_MAX_CHARACTERS).contains(&length)
             && pystr::isalpha(&baseline.replacement)
             && !upper_after_first(&baseline.original)
             && !upper_after_first(&baseline.replacement)
@@ -242,9 +262,6 @@ impl EngineCore {
             && self.in_models(0)
             && self.in_models(1)
             && self.prefix_indexes.len() > 1;
-        // A schema that reads the keys with the orthotactic models, or the term lists, answers only beside them.
-        let terms = self.prefix_model.as_ref().filter(|model| model.needs_terms()).and_then(|_| self.prefix_terms());
-        let usable = self.prefix_model.as_ref().filter(|model| prefix_model_usable(model, self.context_policy.ortho.is_some(), terms.is_some()));
         let (Some(model), Some(field), true) = (usable, field, supported) else {
             let reason = if usable.is_none() { "prefix_model_unavailable" } else { "prefix_input_unsupported" };
             let result = if mode == "assist" { EarlySwitchDecision { should_switch: false, reason: reason.to_owned(), ..baseline } } else { baseline };
@@ -264,7 +281,7 @@ impl EngineCore {
         let prediction = model.predict_with_evidence(&item, [&sides[0], &sides[1]], readers, [baseline.source_evidence, baseline.target_evidence])?;
         let action = prediction.action.as_str();
         technical_event!(
-            self.shared, "prefix_decision", "action": action, "score": logged(prediction.probability), "threshold": logged(model.threshold_for(baseline.source_group)),
+            self.shared, "prefix_decision", "action": action, "score": logged(prediction.probability), "threshold": logged(model.threshold_for_length(baseline.source_group, length)),
             "model_version": prediction.model_version, "mode": mode, "baseline_convert": baseline.should_switch,
             "policy_applied": mode == "assist", "decision_source": if mode == "assist" { "prefix_model" } else { "prefix_index" },
             "final_action": if mode == "assist" { action } else if baseline.should_switch { "convert" } else { "wait" },
@@ -302,9 +319,10 @@ impl EngineCore {
         }
         let original = text_for_group(&strokes, plan.source_group);
         let replacement = text_for_group(&strokes, plan.target_group);
+        let effective_min = self.effective_early_min_length(&self.early_switch_policy());
         if plan.mode == "early"
             && (!self.flag("detection.early_switch", true)
-                || strokes.len() < self.early_switch_policy().minimum_length
+                || strokes.len() < effective_min
                 || !self.early_prefix_protection(&original, plan.source_group, plan.target_group).is_empty()
                 || !pystr::isalpha(&replacement))
         {
@@ -559,11 +577,46 @@ impl EngineCore {
         let capital_allowed = observed && (before.is_empty() || before.chars().next_back().is_some_and(|last| SENTENCE_END_SIGNS.contains(last)));
         let locale = self.model(group).locale.clone();
         let section = written_section(&locale);
-        let judgement = corrector.judge(
+        let written = |form: &str| section.map_or(0, |section| terms.term(section).count(form));
+        let mut judgement = corrector.judge(
             &word, &locale, &reading_refs, capital_allowed,
             &|text| known_elsewhere(text, &lexicons, &terms, identifiers, &protected, &|lower| excluded.contains(lower)),
-            &|form| section.map_or(0, |section| terms.term(section).count(form)),
+            &written,
         );
+        if judgement.reason == Reason::Shape && locale == TYPO_RUSSIAN_LOCALE {
+            let russian_lexicon = &*self.model(group).frequencies;
+            let synthetic = russian_lexicon
+                .max_value()
+                .unwrap_or(0)
+                .div_euclid(SYNTHETIC_FREQUENCY_DIVISOR)
+                .max(SYNTHETIC_FREQUENCY_FLOOR);
+            let in_base_russian = |form: &str| {
+                let plain: String = form.chars().map(|c| if c == 'ё' { 'е' } else { c }).collect();
+                let spellings = [LanguageModel::normalize(form), LanguageModel::normalize(&plain)];
+                spellings.iter().any(|spelling| russian_lexicon.get(spelling).is_some_and(|freq| freq != synthetic))
+            };
+            let known_short_core = |text: &str| {
+                let lower = pystr::casefold(text);
+                in_base_russian(text) || excluded.contains(&lower)
+            };
+            let other_reading_known = |reading: &str| {
+                let lower = pystr::casefold(reading);
+                terms.term("english").count(&lower) > 0
+                    || terms.term("latin").count(&lower) >= TYPO_SHORT_OTHER_LATIN_MIN_COUNT
+                    || identifiers.is_some_and(|lexicon| lexicon.contains(reading))
+                    || protected.contains(&lower)
+                    || excluded.contains(&lower)
+            };
+            if let Some(short) = corrector.judge_short_russian(
+                &word, &locale, &reading_refs, capital_allowed,
+                &known_short_core,
+                &in_base_russian,
+                &other_reading_known,
+                &written,
+            ) {
+                judgement = short;
+            }
+        }
         drop(lexicons);
         let reason_name = judgement.reason.as_str();
         if matches!(reason_name, "no_candidate" | "rare" | "ambiguous" | "unwritten" | "contested" | "corrected") {
@@ -620,6 +673,112 @@ impl EngineCore {
             if !converted {
                 plan.confidence = 1.0 / (1.0 + (-margin).exp());
             }
+        })))
+    }
+
+    /// Undo a space typed one letter too early (`ест ьвремя` -> `есть время`) or too late (`естьв ремя` -> `есть время`).
+    ///
+    /// Reuses the exact physical keystrokes of both words and the space between them, preserving total length and key state.
+    pub fn shifted_space_plan(
+        &mut self, kept: &[Arc<KeptWord>], keys: &[Stroke], boundary: &Stroke, source_group: i64, application: &str,
+    ) -> EngineResult<Option<PlanRef>> {
+        let Some(previous) = kept.last() else {
+            return Ok(None);
+        };
+        let Some(corrector) = self.typo_corrector()? else {
+            return Ok(None);
+        };
+        if self.model(source_group).locale != TYPO_RUSSIAN_LOCALE || self.typo_erased.is_some() {
+            return Ok(None);
+        }
+        let Some(prev_space) = previous.plan.boundary.as_ref().filter(|space| space.character == " " && !space.deferred) else {
+            return Ok(None);
+        };
+        if !previous.plan.trailing.is_empty()
+            || previous.plan.source_group != source_group
+            || previous.plan.application != application
+            || previous.window != self.focus_or_zero()
+            || self.monotonic() > previous.deadline
+            || previous.plan.strokes.iter().chain(keys).any(|stroke| i64::from(stroke.group) != source_group)
+        {
+            return Ok(None);
+        }
+        let first = &previous.plan.original;
+        let second = text_for_group(keys, source_group);
+        let original = format!("{first} {second}");
+        let closing = (!boundary.deferred).then(|| boundary.clone());
+        let suffix = closing.as_ref().map_or("", |stroke| stroke.character.as_str());
+        if !self.context_policy.stream.text.ends_with(&format!("{original}{suffix}"))
+            || self.personal.contains(&original)
+            || (self.flag("detection.learning", true) && (self.learning.keeps(source_group, first) || self.learning.keeps(source_group, &second)))
+        {
+            return Ok(None);
+        }
+        let excluded: HashSet<String> = self.words_setting("exclusions.words").iter().map(|item| LanguageDetector::token_key(item)).collect();
+        let lexicons: Vec<&ks_lang::WordTable> = self.models.iter().map(|model| &*model.frequencies).collect();
+        let terms = self.term_frequency()?;
+        let identifiers = self.context_policy.shared_identifiers();
+        let protected = self.detector.protected_tokens.clone();
+        let other_groups = self.other_groups(source_group);
+        let word_known = |text: &str, strokes: &[Stroke]| {
+            known_elsewhere(text, &lexicons, &terms, identifiers, &protected, &|lower| excluded.contains(lower))
+                || other_groups.iter().any(|&other| {
+                    let reading = text_for_group(strokes, other);
+                    corrector.lexicon(&self.model(other).locale).is_some_and(|lex| lex.occurs(&pystr::casefold(&reading)))
+                        || known_elsewhere(&reading, &lexicons, &terms, identifiers, &protected, &|lower| excluded.contains(lower))
+                })
+        };
+        let first_known = word_known(first, &previous.plan.strokes);
+        let second_known = word_known(&second, keys);
+        let russian_lexicon = &*self.model(source_group).frequencies;
+        let in_russian_lexicon = |form: &str| {
+            let plain: String = form.chars().map(|c| if c == 'ё' { 'е' } else { c }).collect();
+            russian_lexicon.contains(form) || russian_lexicon.contains(&plain)
+        };
+        let section = written_section(TYPO_RUSSIAN_LOCALE);
+        let choice = corrector.judge_shifted_space(
+            first, &second, TYPO_RUSSIAN_LOCALE, first_known, second_known, &in_russian_lexicon,
+            &|form| section.map_or(0, |section| terms.term(section).count(form)),
+        );
+        drop(lexicons);
+        let Some(choice) = choice else {
+            return Ok(None);
+        };
+        let prev_strokes = &previous.plan.strokes;
+        let mut replaced_strokes = Vec::with_capacity(prev_strokes.len() + 1 + keys.len());
+        replaced_strokes.extend(prev_strokes.iter().cloned());
+        replaced_strokes.push(prev_space.clone());
+        replaced_strokes.extend(keys.iter().cloned());
+        let mut new_strokes = Vec::with_capacity(replaced_strokes.len());
+        match choice.direction {
+            ShiftDirection::Right => {
+                new_strokes.extend(prev_strokes.iter().cloned());
+                new_strokes.push(keys[0].clone());
+                new_strokes.push(prev_space.clone());
+                new_strokes.extend(keys[1..].iter().cloned());
+            }
+            ShiftDirection::Left => {
+                let split = prev_strokes.len() - 1;
+                new_strokes.extend(prev_strokes[..split].iter().cloned());
+                new_strokes.push(prev_space.clone());
+                new_strokes.push(prev_strokes[split].clone());
+                new_strokes.extend(keys.iter().cloned());
+            }
+        }
+        let replacement = format!("{} {}", choice.first, choice.second);
+        self.personal_pending = String::new();
+        technical_event!(
+            self.shared, "typo_correction_planned",
+            "operation": choice.direction.as_str(),
+            "letters": pystr::len(&original),
+            "source_group": source_group,
+            "target_group": source_group,
+        );
+        Ok(Some(Arc::new(CorrectionPlan {
+            mode: TYPO_PLAN_MODE,
+            context_field: self.context_field_id(),
+            replaced_strokes,
+            ..CorrectionPlan::new(new_strokes, closing, source_group, source_group, original, replacement, UNSCORED_CORRECTION_CONFIDENCE, application)
         })))
     }
 
@@ -707,7 +866,7 @@ mod tests {
     fn model(feature_version: i64) -> VersionedPrefixModel {
         let weights = ks_context::flat_table::WeightTable::from_entries(vec![("bias", [0.0, 1.0, 0.0, 0.0])]);
         let model = ks_context::prefix_model::PrefixModel { weights, version: format!("prefix-v{feature_version}-000000000000"), conversion_threshold: 0.99 };
-        VersionedPrefixModel { model, feature_version, thresholds: None, lexicon: None }
+        VersionedPrefixModel { model, feature_version, thresholds: None, lexicon: None, minimum_characters: None, length_thresholds: None }
     }
 
     #[test]
@@ -715,5 +874,6 @@ mod tests {
         assert!(prefix_model_usable(&model(2), false, false));
         assert!(!prefix_model_usable(&model(3), false, true) && prefix_model_usable(&model(3), true, false));
         assert!(!prefix_model_usable(&model(4), true, false) && !prefix_model_usable(&model(4), false, true) && prefix_model_usable(&model(4), true, true));
+        assert!(!prefix_model_usable(&model(5), true, false) && !prefix_model_usable(&model(5), false, true) && prefix_model_usable(&model(5), true, true));
     }
 }

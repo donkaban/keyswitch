@@ -222,6 +222,14 @@ pub struct WordConfig {
     pub minimum_words_per_direction: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum_hard_words_per_direction: Option<usize>,
+    /// Also draw Cyrillic technical/chat terms from `context-term-frequency.json` into Russian `Term` and `ShortTerm`
+    /// classes so direction `1` learns the same attested-term protection as Latin (`0`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cyrillic_terms: bool,
+    /// Restrict unattested identifier binaries (`count == 0`, not protected) to technical (`code`) situations rather than
+    /// spreading them over prose/unknown roles.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unattested_code_only: bool,
 }
 
 impl WordConfig {
@@ -392,6 +400,8 @@ struct Identifiers {
 #[derive(Deserialize)]
 struct TermTable {
     latin: BTreeMap<String, i64>,
+    #[serde(default)]
+    cyrillic: BTreeMap<String, i64>,
 }
 
 /// A row of a development sample: its focus word.
@@ -511,6 +521,10 @@ struct Pools {
     names: BTreeMap<(String, i64), String>,
     /// Latin tokens the tree knows as terms, lower case, with where each came from.
     terms: BTreeMap<String, String>,
+    /// Cyrillic tokens from `context-term-frequency.json`, lower case, with where each came from.
+    cyrillic_terms: BTreeMap<String, String>,
+    /// Latin terms backed by `protected_tokens.txt` or a corpus count in `context-term-frequency.json`.
+    attested_latin: HashSet<String>,
     /// Address tokens of the base training split with the text before each.
     addresses: Vec<(String, String, String)>,
 }
@@ -588,16 +602,37 @@ fn pools(root: &Path, config: &WordConfig, base: &[BaseRow]) -> Result<Pools, St
     for identifier in identifiers.identifiers {
         terms.entry(pystr::casefold(&identifier)).or_insert_with(|| IDENTIFIERS.to_owned());
     }
+    let mut attested_latin = HashSet::new();
     let protected = std::fs::read_to_string(root.join(PROTECTED_TOKENS)).map_err(|error| error.to_string())?;
     for line in protected.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
-        terms.entry(pystr::casefold(line)).or_insert_with(|| PROTECTED_TOKENS.to_owned());
+        let key = pystr::casefold(line);
+        attested_latin.insert(key.clone());
+        terms.entry(key).or_insert_with(|| PROTECTED_TOKENS.to_owned());
     }
     let table: TermTable = ks_text::json::loads(std::fs::read(root.join(TERM_TABLE)).map_err(|error| error.to_string())?).map_err(|error| format!("{TERM_TABLE}: {error}"))?;
     for token in table.latin.into_keys() {
-        terms.entry(pystr::casefold(&token)).or_insert_with(|| TERM_TABLE.to_owned());
+        let key = pystr::casefold(&token);
+        attested_latin.insert(key.clone());
+        terms.entry(key).or_insert_with(|| TERM_TABLE.to_owned());
     }
     terms.retain(|term, _| lower_group(term) == Some(0) && in_bounds(config, term));
-    Ok(Pools { tatoeba, phrases, treebank_words, names, terms, addresses })
+    let cyrillic_terms = if config.cyrillic_terms {
+        collect_cyrillic_terms(config, table.cyrillic.into_keys())
+    } else {
+        BTreeMap::new()
+    };
+    Ok(Pools { tatoeba, phrases, treebank_words, names, terms, cyrillic_terms, attested_latin, addresses })
+}
+
+fn collect_cyrillic_terms(config: &WordConfig, keys: impl IntoIterator<Item = String>) -> BTreeMap<String, String> {
+    let mut cyrillic_terms = BTreeMap::new();
+    for token in keys {
+        let key = pystr::casefold(&token);
+        if lower_group(&key) == Some(1) && in_bounds(config, &key) {
+            cyrillic_terms.entry(key).or_insert_with(|| TERM_TABLE.to_owned());
+        }
+    }
+    cyrillic_terms
 }
 
 /// The class of a paired lower-case word: Russian words that read like English first, then words whose first keys their
@@ -814,6 +849,15 @@ fn candidates(root: &Path, resources: &Arc<Resources>, config: &WordConfig, pool
         // Typed in Latin, a term of either length is hard as a class.
         add(Candidate { text: term.clone(), group: 0, class, source: source.clone(), natural: None, hard: class.hard(0) }, &mut chosen);
     }
+    for (term, source) in &pools.cyrillic_terms {
+        // Mirror the Latin filter: skip Cyrillic tokens whose US-layout reading is a known English word.
+        let reading = crate::physical::pair().translate(term, "ru", "us").expect("the pair of layouts");
+        if known_words.contains(term) || known_words.contains(&reading) || classes.known(&reading, 0) {
+            continue;
+        }
+        let class = if term.chars().count() <= 4 { Class::ShortTerm } else { Class::Term };
+        add(Candidate { text: term.clone(), group: 1, class, source: source.clone(), natural: None, hard: true }, &mut chosen);
+    }
     for (token, before, source) in &pools.addresses {
         for (part, inside) in address_parts(token) {
             if in_bounds(config, &part) {
@@ -878,6 +922,11 @@ fn before_of(config: &WordConfig, pools: &Pools, candidate: &Candidate, situatio
 
 /// The row of a candidate in one of its situations.
 fn row_of(config: &WordConfig, pools: &Pools, candidate: &Candidate, situation: Situation) -> WordRow {
+    let unattested = config.unattested_code_only
+        && candidate.group == 0
+        && matches!(candidate.class, Class::Term | Class::ShortTerm)
+        && !pools.attested_latin.contains(&candidate.text);
+    let situation = if unattested { Situation::Comment } else { situation };
     WordRow {
         before: before_of(config, pools, candidate, situation),
         class: candidate.class,
@@ -1059,7 +1108,17 @@ fn generation(request: &WordCorpusRequest<'_>, config: &WordConfig, held_out: &H
         SourceRecord { name: base_source_name(&namespace), pin: format!("train.jsonl.gz of the frozen base; treebanks {ud}; Debian trixie main amd64 Contents"), license: "UD_English-EWT and UD_Russian-Taiga CC BY-SA 4.0, UD_Russian-SynTagRus CC BY-NC-SA 4.0 (their LICENSE.txt at the pinned commits); Debian file names: the Contents index states no license".to_owned(), sha256: base_digest, gives: "treebank words and names (PROPN), Debian commands, address parts of UD_English-EWT".to_owned() },
         SourceRecord { name: IDENTIFIERS.to_owned(), pin: "Debian trixie main amd64 Contents (its source block)".to_owned(), license: "the Contents index states no license".to_owned(), sha256: tree_file(IDENTIFIERS)?, gives: "terms and short terms".to_owned() },
         SourceRecord { name: PROTECTED_TOKENS.to_owned(), pin: "this tree".to_owned(), license: "the project's".to_owned(), sha256: tree_file(PROTECTED_TOKENS)?, gives: "terms and short terms".to_owned() },
-        SourceRecord { name: format!("{TERM_TABLE} (latin)"), pin: "ru.stackoverflow.com via Hugging Face IlyaGusev/ru_stackoverflow@3bfd79e5, training split".to_owned(), license: "CC BY-SA 4.0".to_owned(), sha256: tree_file(TERM_TABLE)?, gives: "Latin tokens of Russian technical text: terms and short terms".to_owned() },
+        SourceRecord {
+            name: if config.cyrillic_terms { format!("{TERM_TABLE} (latin, cyrillic)") } else { format!("{TERM_TABLE} (latin)") },
+            pin: "ru.stackoverflow.com via Hugging Face IlyaGusev/ru_stackoverflow@3bfd79e5, training split".to_owned(),
+            license: "CC BY-SA 4.0".to_owned(),
+            sha256: tree_file(TERM_TABLE)?,
+            gives: if config.cyrillic_terms {
+                "Latin and Cyrillic technical tokens of Russian text: terms and short terms".to_owned()
+            } else {
+                "Latin tokens of Russian technical text: terms and short terms".to_owned()
+            },
+        },
         SourceRecord { name: "model/intent_v1/sources/*.lm, resources/lexicon-supplement-ru_RU.json".to_owned(), pin: "model/intent_v1/config.json".to_owned(), license: "model/intent_v1/sources/COPYRIGHT.onboard-data".to_owned(), sha256: tree_file("model/intent_v1/config.json")?, gives: "whether the onboard lexicon knows a form (rare or unknown)".to_owned() },
         SourceRecord { name: "resources/models/ortho_v1.json".to_owned(), pin: "this tree".to_owned(), license: "the project's".to_owned(), sha256: tree_file("resources/models/ortho_v1.json")?, gives: "which Russian words read like English by their keys".to_owned() },
     ];
@@ -1190,6 +1249,8 @@ mod tests {
             acceptance_per_mille: None,
             minimum_words_per_direction: None,
             minimum_hard_words_per_direction: None,
+            cyrillic_terms: false,
+            unattested_code_only: false,
         }
     }
 
@@ -1247,7 +1308,7 @@ mod tests {
         let situations = situations_of(&config(), &part);
         assert_eq!((situations.len(), situations[0]), (3, Situation::Natural));
         assert_eq!([Situation::Empty, Situation::RussianText, Situation::Comment, Situation::Natural].map(Situation::role), ["unknown", "text", "code", "text"]);
-        let pools = Pools { tatoeba: BTreeMap::new(), phrases: [vec!["One two three.".to_owned()], Vec::new()], treebank_words: BTreeMap::new(), names: BTreeMap::new(), terms: BTreeMap::new(), addresses: Vec::new() };
+        let pools = Pools { tatoeba: BTreeMap::new(), phrases: [vec!["One two three.".to_owned()], Vec::new()], treebank_words: BTreeMap::new(), names: BTreeMap::new(), terms: BTreeMap::new(), cyrillic_terms: BTreeMap::new(), attested_latin: HashSet::new(), addresses: Vec::new() };
         assert_eq!(before_of(&config(), &pools, &part, Situation::Natural), "Write to <");
         assert_eq!(before_of(&config(), &pools, &part, Situation::Empty), "");
         assert_eq!(before_of(&config(), &pools, &part, Situation::RussianText), "");
@@ -1323,5 +1384,31 @@ mod tests {
         assert!(cells_hold(&asking(0, Some(4), None), &cells, &smaller).unwrap_err().contains("calibration typed in layout group 1 holds 3 words"));
         // A split of schema two counts no direction: a config of schema two asks for none.
         assert!(cells_hold(&asking(0, None, None), &SplitCounts::default(), &SplitCounts::default()).is_ok());
+    }
+
+    #[test]
+    fn unattested_code_only_routes_unbacked_latin_terms_to_code_and_preserves_attested_terms() {
+        let cfg = WordConfig { unattested_code_only: true, cyrillic_terms: true, ..config() };
+        let mut attested_latin = HashSet::new();
+        attested_latin.insert("git".to_owned());
+        let pools = Pools {
+            tatoeba: BTreeMap::new(),
+            phrases: [Vec::new(), Vec::new()],
+            treebank_words: BTreeMap::new(),
+            names: BTreeMap::new(),
+            terms: BTreeMap::new(),
+            cyrillic_terms: BTreeMap::new(),
+            attested_latin,
+            addresses: Vec::new(),
+        };
+        let unattested = Candidate { text: "zzbin".to_owned(), group: 0, class: Class::Term, source: "Debian".to_owned(), natural: None, hard: true };
+        let attested = Candidate { text: "git".to_owned(), group: 0, class: Class::ShortTerm, source: TERM_TABLE.to_owned(), natural: None, hard: true };
+        let cyrillic = Candidate { text: "парсер".to_owned(), group: 1, class: Class::Term, source: TERM_TABLE.to_owned(), natural: None, hard: true };
+        assert_eq!(row_of(&cfg, &pools, &unattested, Situation::RussianText).role, "code");
+        assert_eq!(row_of(&cfg, &pools, &attested, Situation::RussianText).role, "text");
+        assert_eq!(row_of(&cfg, &pools, &cyrillic, Situation::RussianText).role, "text");
+        let collected = collect_cyrillic_terms(&cfg, ["парсер".to_owned(), "abc".to_owned(), "а".to_owned()]);
+        assert_eq!(collected.len(), 1);
+        assert!(collected.contains_key("парсер"));
     }
 }

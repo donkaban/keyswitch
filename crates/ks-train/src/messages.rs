@@ -11,7 +11,7 @@ use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use indexmap::IndexMap;
 use ks_context::constants::{ALNUM_HEAD_MAX_CHARACTERS, OPENING_SHORT_MAX_LETTERS, RESUME_LEADING_SIGNS, UPPER_HEAD_MAX_LETTERS, UPPER_HEAD_MIN_LETTERS};
-use ks_context::context_action_features::{common_shape, dotted_question, letters_and_digits, sign_token_asked, words_of};
+use ks_context::context_action_features::{common_shape, dotted_question, kept_context_reachable, letter_question, letters_and_digits, sign_token_asked, version_term_token, words_of};
 use ks_context::context_model::TermTables;
 use ks_engine::constants::{DOUBLE_CAPITALS, DOUBLE_CAPITALS_MIN_LETTERS};
 use ks_lang::short_words::TRUSTED_SINGLE_LETTER_WORDS;
@@ -1566,6 +1566,410 @@ Value::Object(_)) => value.as_i64().ok_or("a post")?,
     Ok(json!(counts))
 }
 
+const LETTER_RARE_TERM_MAX_COUNT: u64 = 50;
+const LETTER_BEFORE_WINDOW_CHARS: usize = 512;
+// Operator/opening code signs (excluding closing brackets and `_` inside snake_case identifiers) that mark
+// a genuinely code-embedded lowercase ASCII variable when not followed by Cyrillic prose.
+const LETTER_CODE_OPERATOR_SIGNS: &str = "=<>+*/([{^%";
+const LETTER_DEV_HOLDOUT_PREFIX: &str = "letter-dev-holdout:";
+const LETTER_MANIFEST_COLUMNS: [&str; 22] = [
+    "count", "original", "alternative", "source_group", "trigger", "baseline_convert", "source_known", "target_known", "score_delta", "literal_tail", "boundary_text",
+    "after_origin", "before_origin", "source_typo", "target_typo", "source_opening", "target_opening", "inside", "before", "after", "role", "label",
+];
+const LETTER_SO_ORIGIN: &str = "ru.stackoverflow.com questions, answers and comments (so-train / so-dev of research-2026-09-29, every developer-chat question left out; dev split takes the half whose letter-dev-holdout SHA-256 begins with 0..7)";
+const LETTER_SO_LICENSE: &str = "CC BY-SA 4.0 (ru.stackoverflow.com texts: CC BY-SA 2.5, 3.0 or 4.0 by publication date)";
+const LETTER_CODE_ORIGIN: &str = "ru.stackoverflow.com fenced code blocks (code-train / code-dev of research-2026-09-29)";
+const LETTER_RU_STRATA: [&str; 9] = ["ver_next_lat", "ver_next_ru", "lat_ver_lat", "rare_next_lat", "rare_next_ru", "oov_next_lat", "freq_next_lat", "start_next_lat", "start_next_ru"];
+const LETTER_LAT_STRATA: [&str; 4] = ["upper", "en_ai", "other_lower", "comma_or_code"];
+
+struct LetterFrameRow {
+    original: String,
+    alternative: String,
+    source_group: i64,
+    trigger: &'static str,
+    boundary: &'static str,
+    after_origin: &'static str,
+    before: String,
+    after: String,
+    role: &'static str,
+    label: &'static str,
+}
+
+type RankedLetterItem = (String, (String, String, String, String, bool));
+
+fn is_ascii_word(token: &str) -> bool {
+    let mut letters = token.chars().filter(|&ch| ch.is_alphabetic()).peekable();
+    letters.peek().is_some() && letters.all(|ch| ch.is_ascii())
+}
+
+fn tail_chars(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars { text.to_owned() } else { text.chars().skip(count - max_chars).collect() }
+}
+
+fn token_latin_key(token: &str) -> String {
+    pystr::casefold(&token.chars().filter(char::is_ascii_alphabetic).collect::<String>())
+}
+
+fn token_offsets(text: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for (byte, ch) in text.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(begin) = start.take() {
+                out.push((begin, text.get(begin..byte).expect("char boundary from char_indices")));
+            }
+        } else if start.is_none() {
+            start = Some(byte);
+        }
+    }
+    if let Some(begin) = start {
+        out.push((begin, text.get(begin..).expect("char boundary from char_indices")));
+    }
+    out
+}
+
+#[derive(serde::Deserialize)]
+struct SoLetterRow {
+    qid: i64,
+    text: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct LetterStratumCount {
+    available: usize,
+    kept: usize,
+}
+
+#[derive(serde::Serialize)]
+struct LetterSourceEntry {
+    file: String,
+    weight: f64,
+    license: &'static str,
+    origin: &'static str,
+    typing: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    strata: Option<BTreeMap<String, LetterStratumCount>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    available: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept: Option<usize>,
+    sha256: String,
+    rows: usize,
+    unique: usize,
+}
+
+#[derive(serde::Serialize)]
+struct LetterManifest {
+    schema_version: u8,
+    columns: [&'static str; 22],
+    sources: Vec<LetterSourceEntry>,
+}
+
+#[derive(serde::Serialize)]
+struct LetterSplitSummary {
+    russian_rows: usize,
+    latin_rows: usize,
+    code_rows: usize,
+    skipped_devchat: usize,
+    skipped_holdout: usize,
+}
+
+/// Typed summary returned by `build_letter_frames`.
+#[derive(serde::Serialize)]
+pub struct LetterFramesReport {
+    manifest: String,
+    excluded_questions: usize,
+    splits: BTreeMap<String, LetterSplitSummary>,
+}
+
+#[derive(serde::Serialize)]
+struct LetterFrameTuple<'a>(
+    &'a str, &'a str, i64, &'a str, bool, bool, bool, f64, &'a str, &'a str,
+    &'a str, &'a str, bool, bool, bool, bool, bool, &'a str, &'a str, &'a str, &'a str,
+);
+
+fn write_letter_xz(path: &Path, frames: &[LetterFrameRow]) -> Result<(String, usize, usize), String> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for row in frames {
+        let tuple = LetterFrameTuple(
+            row.original.as_str(), row.alternative.as_str(), row.source_group, row.trigger, false, false, false, 0.0_f64, "", row.boundary,
+            row.after_origin, "field", false, false, false, false, false, row.before.as_str(), row.after.as_str(), row.role, row.label,
+        );
+        let key = ks_text::json::dumps(
+            &tuple,
+            &JsonOptions { ensure_ascii: false, separators: Some((",".to_owned(), ":".to_owned())), ..JsonOptions::default() },
+        );
+        *counts.entry(key).or_insert(0) += 1;
+    }
+    let mut encoder = xz2::write::XzEncoder::new(Vec::new(), XZ_PRESET);
+    for (rest, count) in &counts {
+        let body = rest.strip_prefix('[').expect("serialized tuple begins with '['");
+        encoder.write_all(format!("[{count},{body}\n").as_bytes()).map_err(|error| error.to_string())?;
+    }
+    let bytes = encoder.finish().map_err(|error| error.to_string())?;
+    std::fs::write(path, &bytes).map_err(|error| error.to_string())?;
+    Ok((hex(&Sha256::digest(&bytes)), frames.len(), counts.len()))
+}
+
+fn letter_dev_in_fit(question: i64) -> bool {
+    let digest = hex_digest(&format!("{LETTER_DEV_HOLDOUT_PREFIX}{question}"));
+    matches!(digest.as_bytes().first().expect("SHA-256 hex digest is non-empty"), b'0'..=b'7')
+}
+
+fn emit_russian_letter(out: &mut Vec<LetterFrameRow>, before: &str, ru_word: &str, en_keys: &str, next_word: &str, keep_cyr: bool) {
+    let before_win = tail_chars(before, LETTER_BEFORE_WINDOW_CHARS);
+    out.push(LetterFrameRow { original: en_keys.to_owned(), alternative: ru_word.to_owned(), source_group: 0, trigger: "space", boundary: " ", after_origin: "none", before: before_win.clone(), after: String::new(), role: "text", label: "wait" });
+    out.push(LetterFrameRow { original: en_keys.to_owned(), alternative: ru_word.to_owned(), source_group: 0, trigger: "pause", boundary: "", after_origin: "none", before: before_win.clone(), after: String::new(), role: "text", label: "wait" });
+    if has_cyrillic(next_word) {
+        out.push(LetterFrameRow { original: en_keys.to_owned(), alternative: ru_word.to_owned(), source_group: 0, trigger: "space", boundary: " ", after_origin: "planned_next_conversion", before: before_win.clone(), after: next_word.to_owned(), role: "text", label: "convert" });
+        if kept_context_reachable(en_keys, "space", " ", next_word) {
+            out.push(LetterFrameRow { original: en_keys.to_owned(), alternative: ru_word.to_owned(), source_group: 0, trigger: "space", boundary: " ", after_origin: "kept_next_word", before: before_win.clone(), after: next_word.to_owned(), role: "text", label: "convert" });
+        }
+        if TRUSTED_SINGLE_LETTER_WORDS.contains(&next_word) {
+            let next_en = crate::physical::translated(next_word, 1).expect("trusted Russian single-letter word translates");
+            out.push(LetterFrameRow { original: en_keys.to_owned(), alternative: ru_word.to_owned(), source_group: 0, trigger: "space", boundary: " ", after_origin: "kept_next_word", before: before_win.clone(), after: next_en, role: "text", label: "convert" });
+        }
+    } else if kept_context_reachable(en_keys, "space", " ", next_word) {
+        out.push(LetterFrameRow { original: en_keys.to_owned(), alternative: ru_word.to_owned(), source_group: 0, trigger: "space", boundary: " ", after_origin: "kept_next_word", before: before_win.clone(), after: next_word.to_owned(), role: "text", label: "convert" });
+    }
+    if keep_cyr {
+        out.push(LetterFrameRow { original: ru_word.to_owned(), alternative: en_keys.to_owned(), source_group: 1, trigger: "space", boundary: " ", after_origin: "none", before: before_win.clone(), after: String::new(), role: "text", label: "keep" });
+        out.push(LetterFrameRow { original: ru_word.to_owned(), alternative: en_keys.to_owned(), source_group: 1, trigger: "pause", boundary: "", after_origin: "none", before: before_win.clone(), after: String::new(), role: "text", label: "keep" });
+        if has_cyrillic(next_word) {
+            out.push(LetterFrameRow { original: ru_word.to_owned(), alternative: en_keys.to_owned(), source_group: 1, trigger: "space", boundary: " ", after_origin: "planned_next_conversion", before: before_win.clone(), after: next_word.to_owned(), role: "text", label: "keep" });
+            if kept_context_reachable(ru_word, "space", " ", next_word) {
+                out.push(LetterFrameRow { original: ru_word.to_owned(), alternative: en_keys.to_owned(), source_group: 1, trigger: "space", boundary: " ", after_origin: "kept_next_word", before: before_win, after: next_word.to_owned(), role: "text", label: "keep" });
+            }
+        } else if kept_context_reachable(ru_word, "space", " ", next_word) {
+            out.push(LetterFrameRow { original: ru_word.to_owned(), alternative: en_keys.to_owned(), source_group: 1, trigger: "space", boundary: " ", after_origin: "kept_next_word", before: before_win, after: next_word.to_owned(), role: "text", label: "keep" });
+        }
+    }
+}
+
+fn emit_latin_keep(out: &mut Vec<LetterFrameRow>, before: &str, lat_word: &str, ru_alt: &str, next_word: &str, role: &'static str, wait_at_space: bool) {
+    let before_win = tail_chars(before, LETTER_BEFORE_WINDOW_CHARS);
+    let own_label = if wait_at_space { "wait" } else { "keep" };
+    out.push(LetterFrameRow { original: lat_word.to_owned(), alternative: ru_alt.to_owned(), source_group: 0, trigger: "space", boundary: " ", after_origin: "none", before: before_win.clone(), after: String::new(), role, label: own_label });
+    out.push(LetterFrameRow { original: lat_word.to_owned(), alternative: ru_alt.to_owned(), source_group: 0, trigger: "pause", boundary: "", after_origin: "none", before: before_win.clone(), after: String::new(), role, label: own_label });
+    if has_cyrillic(next_word) {
+        out.push(LetterFrameRow { original: lat_word.to_owned(), alternative: ru_alt.to_owned(), source_group: 0, trigger: "space", boundary: " ", after_origin: "planned_next_conversion", before: before_win.clone(), after: next_word.to_owned(), role, label: "keep" });
+        if kept_context_reachable(lat_word, "space", " ", next_word) {
+            out.push(LetterFrameRow { original: lat_word.to_owned(), alternative: ru_alt.to_owned(), source_group: 0, trigger: "space", boundary: " ", after_origin: "kept_next_word", before: before_win, after: next_word.to_owned(), role, label: "keep" });
+        }
+    } else if kept_context_reachable(lat_word, "space", " ", next_word) {
+        out.push(LetterFrameRow { original: lat_word.to_owned(), alternative: ru_alt.to_owned(), source_group: 0, trigger: "space", boundary: " ", after_origin: "kept_next_word", before: before_win, after: next_word.to_owned(), role, label: "keep" });
+    }
+}
+
+fn classify_ru_letter(toks: &[(usize, &str)], idx: usize, tables: &TermTables) -> Option<usize> {
+    let prev = toks[idx - 1].1;
+    let next = toks[idx + 1].1;
+    let prev2 = if idx >= 2 { toks[idx - 2].1 } else { "" };
+    let prev3 = if idx >= 3 { toks[idx - 3].1 } else { "" };
+    let next_cyr = has_cyrillic(next);
+    let next_lat_or_ver = is_ascii_word(next) || version_term_token(next);
+    if version_term_token(prev) && idx >= 2 && is_ascii_word(prev2) && !prev2.ends_with(['.', '!', '?', '…']) {
+        return if next_lat_or_ver { Some(0) } else if next_cyr { Some(1) } else { None };
+    }
+    if !is_ascii_word(prev) || prev.ends_with(['.', '!', '?', '…']) {
+        return None;
+    }
+    if idx >= 3 && version_term_token(prev2) && is_ascii_word(prev3) {
+        return Some(2);
+    }
+    let has_cyr_before = toks[..idx].iter().any(|entry| has_cyrillic(entry.1));
+    if !has_cyr_before {
+        return if next_lat_or_ver { Some(7) } else if next_cyr { Some(8) } else { None };
+    }
+    let pk = token_latin_key(prev);
+    let nk = token_latin_key(next);
+    let next_oov = is_ascii_word(next) && tables.term("english").count(&nk) == 0 && tables.term("latin").count(&nk) == 0;
+    let prev_rare = tables.term("latin").count(&pk) < LETTER_RARE_TERM_MAX_COUNT;
+    if next_oov {
+        Some(5)
+    } else if prev_rare && next_lat_or_ver {
+        Some(3)
+    } else if prev_rare && next_cyr {
+        Some(4)
+    } else if next_lat_or_ver {
+        Some(6)
+    } else {
+        None
+    }
+}
+
+fn collect_so_letter_strata(
+    path: &Path, split: &str, holdout_dev: bool, excluded: &HashSet<i64>, trusted_en: &HashSet<String>, tables: &TermTables,
+) -> Result<([Vec<RankedLetterItem>; 9], [Vec<RankedLetterItem>; 4], usize, usize), String> {
+    let mut ru_strata: [Vec<RankedLetterItem>; 9] = Default::default();
+    let mut lat_strata: [Vec<RankedLetterItem>; 4] = Default::default();
+    let mut skipped_devchat = 0_usize;
+    let mut skipped_holdout = 0_usize;
+    let file = std::fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    for line in BufReader::new(MultiGzDecoder::new(file)).lines() {
+        let line = line.map_err(|error| error.to_string())?;
+        let row: SoLetterRow = ks_text::json::loads(&line).map_err(|error| format!("a so message without numeric qid: {error}"))?;
+        if excluded.contains(&row.qid) {
+            skipped_devchat += 1;
+            continue;
+        }
+        if holdout_dev && !letter_dev_in_fit(row.qid) {
+            skipped_holdout += 1;
+            continue;
+        }
+        let Some(text) = row.text.as_deref() else { continue };
+        let toks = token_offsets(text);
+        if toks.len() < 3 {
+            continue;
+        }
+        let (mut picked_ru, mut picked_lat) = (false, false);
+        for idx in 1..toks.len().saturating_sub(1) {
+            let (cur_start, cur) = toks[idx];
+            let before = text.get(..cur_start).expect("char boundary from token_offsets");
+            let prev = toks[idx - 1].1;
+            let next = toks[idx + 1].1;
+            if !picked_ru
+                && TRUSTED_SINGLE_LETTER_WORDS.contains(&cur)
+                && let Some(slot) = classify_ru_letter(&toks, idx, tables)
+            {
+                let en = crate::physical::translated(cur, 1).expect("trusted Russian single-letter word translates");
+                if letter_question(&en, cur, before) {
+                    let key = hex_digest(&format!("so-ru:{split}:{slot}:{text}"));
+                    let keep_cyr = key.as_bytes().first().expect("SHA-256 hex digest is non-empty").is_multiple_of(3);
+                    ru_strata[slot].push((key, (tail_chars(before, LETTER_BEFORE_WINDOW_CHARS), cur.to_owned(), en, next.to_owned(), keep_cyr)));
+                    picked_ru = true;
+                }
+            } else if !picked_lat && cur.len() == 1 && cur.as_bytes()[0].is_ascii_alphabetic() {
+                let fold = pystr::casefold(cur);
+                let slot = if cur.as_bytes()[0].is_ascii_uppercase() {
+                    Some((0_usize, false))
+                } else if matches!(fold.as_str(), "a" | "i") {
+                    Some((1, false))
+                } else if !trusted_en.contains(&fold) {
+                    Some((2, false))
+                } else if (prev.ends_with(',') && prev.trim_end_matches(',').chars().count() == 1)
+                    || (!has_cyrillic(next) && prev.chars().any(|ch| LETTER_CODE_OPERATOR_SIGNS.contains(ch)))
+                {
+                    Some((3, true))
+                } else {
+                    None
+                };
+                if let Some((slot, wait_space)) = slot {
+                    let ru_alt = crate::physical::translated(cur, 0).expect("ASCII letter translates");
+                    if letter_question(cur, &ru_alt, before) {
+                        let key = hex_digest(&format!("so-lat:{split}:{slot}:{text}"));
+                        lat_strata[slot].push((key, (tail_chars(before, LETTER_BEFORE_WINDOW_CHARS), cur.to_owned(), ru_alt, next.to_owned(), wait_space)));
+                        picked_lat = true;
+                    }
+                }
+            }
+            if picked_ru && picked_lat {
+                break;
+            }
+        }
+    }
+    Ok((ru_strata, lat_strata, skipped_devchat, skipped_holdout))
+}
+
+fn collect_code_letter_frames(path: &Path, split: &str, cap: usize) -> Result<(usize, usize, Vec<LetterFrameRow>), String> {
+    let mut items: Vec<(String, (String, String, String, String))> = Vec::new();
+    let file = std::fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    for line in BufReader::new(MultiGzDecoder::new(file)).lines() {
+        let line = line.map_err(|error| error.to_string())?;
+        if has_cyrillic(&line) {
+            continue;
+        }
+        let toks = token_offsets(&line);
+        for idx in 1..toks.len().saturating_sub(1) {
+            let (cur_start, cur) = toks[idx];
+            if cur.len() == 1 && cur.as_bytes()[0].is_ascii_alphabetic() {
+                let before = line.get(..cur_start).expect("char boundary from token_offsets");
+                let ru_alt = crate::physical::translated(cur, 0).expect("ASCII letter translates");
+                if letter_question(cur, &ru_alt, before) {
+                    items.push((hex_digest(&format!("code-lat:{split}:{line}")), (tail_chars(before, LETTER_BEFORE_WINDOW_CHARS), cur.to_owned(), ru_alt, toks[idx + 1].1.to_owned())));
+                    break;
+                }
+            }
+        }
+    }
+    let avail = items.len();
+    items.sort_by(|left, right| left.0.cmp(&right.0));
+    items.truncate(cap);
+    let mut frames = Vec::new();
+    for (_, (before, cur, ru_alt, next)) in &items {
+        emit_latin_keep(&mut frames, before, cur, ru_alt, next, "code", false);
+    }
+    Ok((avail, items.len(), frames))
+}
+
+/// Stratified real `ru.stackoverflow` and code frames for the single-letter head (`manifest-letter.json`, schema 2).
+/// Excludes every developer-chat question in `members`, and keeps half of `so-dev` held out for independent checks.
+pub fn build_letter_frames(messages: &Path, members: &[PathBuf], tables: &TermTables, out: &Path) -> Result<LetterFramesReport, String> {
+    let excluded = excluded_questions(members)?;
+    std::fs::create_dir_all(out).map_err(|error| error.to_string())?;
+    let trusted_en: HashSet<String> = TRUSTED_SINGLE_LETTER_WORDS.iter().filter_map(|word| crate::physical::translated(word, 1).ok()).collect();
+    let mut sources = Vec::new();
+    let mut splits = BTreeMap::new();
+    let specs: [(&str, bool, &str, &str, [usize; 9], [usize; 4], usize); 2] = [
+        ("train", false, "so-train.jsonl.gz", "code-train.txt.gz", [2000, 1500, 1500, 2000, 1000, 2000, 1500, 2000, 800], [3000, 2000, 1500, 1500], 1500),
+        ("dev", true, "so-dev.jsonl.gz", "code-dev.txt.gz", [400, 250, 250, 300, 150, 300, 250, 300, 150], [500, 300, 250, 250], 250),
+    ];
+    for (split, holdout_dev, so_file, code_file, ru_caps, lat_caps, code_cap) in specs {
+        let (mut ru_strata, mut lat_strata, skipped_devchat, skipped_holdout) = collect_so_letter_strata(&messages.join(so_file), split, holdout_dev, &excluded, &trusted_en, tables)?;
+        let (mut ru_frames, mut ru_counts) = (Vec::new(), BTreeMap::new());
+        for (slot, bucket) in ru_strata.iter_mut().enumerate() {
+            let available = bucket.len();
+            bucket.sort_by(|left, right| left.0.cmp(&right.0));
+            bucket.truncate(ru_caps[slot]);
+            ru_counts.insert(LETTER_RU_STRATA[slot].to_owned(), LetterStratumCount { available, kept: bucket.len() });
+            for (_, (before, cur, en_keys, next, keep_cyr)) in bucket.iter() {
+                emit_russian_letter(&mut ru_frames, before, cur, en_keys, next, *keep_cyr);
+            }
+        }
+        let ru_name = format!("so-letter-russian-{split}.jsonl.xz");
+        let (ru_sha, ru_rows, ru_uniq) = write_letter_xz(&out.join(&ru_name), &ru_frames)?;
+        sources.push(LetterSourceEntry {
+            file: ru_name, weight: 1.0, license: LETTER_SO_LICENSE, origin: LETTER_SO_ORIGIN,
+            typing: format!("Stratified Russian one-letter words after Latin and versioned Latin tokens ({split})"),
+            strata: Some(ru_counts), available: None, kept: None, sha256: ru_sha, rows: ru_rows, unique: ru_uniq,
+        });
+
+        let (mut lat_frames, mut lat_counts) = (Vec::new(), BTreeMap::new());
+        for (slot, bucket) in lat_strata.iter_mut().enumerate() {
+            let available = bucket.len();
+            bucket.sort_by(|left, right| left.0.cmp(&right.0));
+            bucket.truncate(lat_caps[slot]);
+            lat_counts.insert(LETTER_LAT_STRATA[slot].to_owned(), LetterStratumCount { available, kept: bucket.len() });
+            for (_, (before, cur, ru_alt, next, wait_space)) in bucket.iter() {
+                emit_latin_keep(&mut lat_frames, before, cur, ru_alt, next, "text", *wait_space);
+            }
+        }
+        let lat_name = format!("so-letter-latin-{split}.jsonl.xz");
+        let (lat_sha, lat_rows, lat_uniq) = write_letter_xz(&out.join(&lat_name), &lat_frames)?;
+        sources.push(LetterSourceEntry {
+            file: lat_name, weight: 1.0, license: LETTER_SO_LICENSE, origin: LETTER_SO_ORIGIN,
+            typing: format!("Stratified intentional Latin one-letter tokens (upper, a/i, non-trusted lower, comma/code) ({split})"),
+            strata: Some(lat_counts), available: None, kept: None, sha256: lat_sha, rows: lat_rows, unique: lat_uniq,
+        });
+
+        let (code_avail, code_kept, code_frames) = collect_code_letter_frames(&messages.join(code_file), split, code_cap)?;
+        let code_name = format!("code-letter-{split}.jsonl.xz");
+        let (code_sha, code_rows, code_uniq) = write_letter_xz(&out.join(&code_name), &code_frames)?;
+        sources.push(LetterSourceEntry {
+            file: code_name, weight: 1.0, license: LETTER_SO_LICENSE, origin: LETTER_CODE_ORIGIN,
+            typing: format!("Code-block one-letter Latin identifiers after Latin and numeric tokens ({split})"),
+            strata: None, available: Some(code_avail), kept: Some(code_kept), sha256: code_sha, rows: code_rows, unique: code_uniq,
+        });
+        splits.insert(split.to_owned(), LetterSplitSummary { russian_rows: ru_rows, latin_rows: lat_rows, code_rows, skipped_devchat, skipped_holdout });
+    }
+    let manifest = LetterManifest { schema_version: 2, columns: LETTER_MANIFEST_COLUMNS, sources };
+    let manifest_path = out.join("manifest-letter.json");
+    let text = ks_text::json::dumps(&manifest, &indented_json()) + "\n";
+    std::fs::write(&manifest_path, text).map_err(|error| error.to_string())?;
+    Ok(LetterFramesReport { manifest: manifest_path.to_string_lossy().into_owned(), excluded_questions: excluded.len(), splits })
+}
+
 /// The commands of this module.
 pub fn command(arguments: &[String], root: &Path, resources: &std::sync::Arc<Resources>) -> Result<Value, String> {
     let option = |name: &str| arguments.iter().position(|argument| argument == name).and_then(|place| arguments.get(place + 1)).map(PathBuf::from);
@@ -1628,6 +2032,167 @@ pub fn command(arguments: &[String], root: &Path, resources: &std::sync::Arc<Res
             select(&SelectRequest { messages: &messages, leipzig: leipzig.as_deref(), members: &repeated("--members"), name, development_share: share, out: &required("--out")?, prefix, only: only.as_deref(), common: readings.as_ref() })
         }
         Some("devchat-messages") => build_devchat(root, &required("--comments")?, &required("--dump")?, &required("--out")?, &repeated("--earlier")),
+        Some("letter-frames") => {
+            let tables = TermTables::load(&root.join("resources/models")).map_err(|error| error.message)?;
+            let report = build_letter_frames(&required("--messages")?, &repeated("--members"), &tables, &required("--out")?)?;
+            ks_text::json::loads(ks_text::json::dumps(&report, &JsonOptions::default())).map_err(|error| error.to_string())
+        }
         other => Err(format!("unknown command: {other:?}")),
+    }
+}
+
+#[cfg(test)]
+mod letter_tests {
+    use super::*;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+
+    fn gz_write(path: &Path, lines: &[String]) {
+        let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+        for line in lines {
+            enc.write_all(line.as_bytes()).unwrap();
+            enc.write_all(b"\n").unwrap();
+        }
+        std::fs::write(path, enc.finish().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn letter_frame_helpers_and_builder_cover_all_strata_and_guards() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let tables = TermTables::load(&root.join("resources/models")).unwrap();
+        // Helpers: `is_ascii_word`, `tail_chars`, `token_offsets`, `letter_dev_in_fit`.
+        assert!(is_ascii_word("docker"));
+        assert!(!is_ascii_word("123"));
+        assert!(!is_ascii_word("дом"));
+        assert_eq!(tail_chars("abc", 5), "abc");
+        assert_eq!(tail_chars("abcdef", 3), "def");
+        assert_eq!(token_offsets("  a  b "), vec![(2, "a"), (5, "b")]);
+        assert_eq!(token_offsets("a b"), vec![(0, "a"), (2, "b")]);
+        let kept_qid = (1_i64..200).find(|&q| letter_dev_in_fit(q)).unwrap();
+        let held_qid = (1_i64..200).find(|&q| !letter_dev_in_fit(q)).unwrap();
+
+        // Direct `emit_russian_letter` and `emit_latin_keep` coverage (all keep/wait/cyr/non-cyr/unreachable branches).
+        let long_ru = "а".repeat(80);
+        let long_en = "a".repeat(80);
+        let mut out = Vec::new();
+        emit_russian_letter(&mut out, "docker ", "в", "d", "дом", true);
+        emit_russian_letter(&mut out, "docker ", "в", "d", "и", false);
+        emit_russian_letter(&mut out, "docker ", "в", "d", &long_ru, true);
+        emit_russian_letter(&mut out, "docker ", "в", "d", "git", true);
+        emit_russian_letter(&mut out, "docker ", "в", "d", &long_en, true);
+        emit_latin_keep(&mut out, "docker ", "x", "ч", "дом", "text", false);
+        emit_latin_keep(&mut out, "docker ", "x", "ч", &long_ru, "text", true);
+        emit_latin_keep(&mut out, "docker ", "x", "ч", "git", "code", false);
+        emit_latin_keep(&mut out, "docker ", "x", "ч", &long_en, "code", true);
+        assert!(!out.is_empty());
+
+        // Find a rare Latin term (`0 < count < 50`) and use a known frequent Latin term (`>= 50`).
+        let mut rare_term = None;
+        tables.term("latin").for_each(|w, c| {
+            if w.len() >= 3 && c < LETTER_RARE_TERM_MAX_COUNT && rare_term.is_none() {
+                rare_term = Some(w.to_owned());
+            }
+        });
+        let rare = rare_term.unwrap();
+        let freq = "docker";
+        assert!(tables.term("latin").count(freq) >= LETTER_RARE_TERM_MAX_COUNT);
+
+        // Direct `classify_ru_letter` across all 9 strata (0..=8) plus all None exits.
+        let classify = |s: &str, idx: usize| {
+            let toks = token_offsets(s);
+            classify_ru_letter(&toks, idx, &tables)
+        };
+        assert_eq!(classify("python 3.12 в git", 2), Some(0)); // ver_next_lat
+        assert_eq!(classify("python 3.12 в дом", 2), Some(1)); // ver_next_ru
+        assert_eq!(classify("python 3.12 в !!!", 2), None); // ver + punct
+        assert_eq!(classify("3.12 в git", 1), None); // idx < 2 version
+        assert_eq!(classify("дом 3.12 в git", 2), None); // non-ascii before version
+        assert_eq!(classify("python. 3.12 в git", 2), None); // sentence-end before version
+        assert_eq!(classify("дом в git", 1), None); // prev not ascii
+        assert_eq!(classify("python. в git", 1), None); // prev ends with sentence-end
+        assert_eq!(classify("gemini 4 neon в git", 3), Some(2)); // lat_ver_lat
+        assert_eq!(classify("123 4 neon в git", 3), Some(7)); // prev2 version but prev3 not ascii -> start_next_lat
+        assert_eq!(classify("docker в git", 1), Some(7)); // start_next_lat
+        assert_eq!(classify("docker в дом", 1), Some(8)); // start_next_ru
+        assert_eq!(classify("docker в !!!", 1), None); // start + punct
+        assert_eq!(classify(&format!("текст {freq} в zzzqxv"), 2), Some(5)); // oov_next_lat
+        assert_eq!(classify(&format!("текст {freq} в kubectl"), 2), Some(6)); // english==0 && latin>0 -> freq_next_lat
+        assert_eq!(classify(&format!("текст {freq} в time"), 2), Some(6)); // english>0 -> freq_next_lat
+        assert_eq!(classify(&format!("текст {rare} в {freq}"), 2), Some(3)); // rare_next_lat
+        assert_eq!(classify(&format!("текст {rare} в дом"), 2), Some(4)); // rare_next_ru
+        assert_eq!(classify(&format!("текст {freq} в {freq}"), 2), Some(6)); // freq_next_lat
+        assert_eq!(classify(&format!("текст {freq} в дом"), 2), None); // freq + ru
+        assert_eq!(classify(&format!("текст {rare} в !!!"), 2), None); // rare + punct
+
+        // End-to-end `build_letter_frames` + `command("letter-frames")` covering all SO/code branches.
+        let dir = std::env::temp_dir().join(format!("ks-letter-frames-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let msg_dir = dir.join("messages");
+        let out_dir = dir.join("out");
+        std::fs::create_dir_all(&msg_dir).unwrap();
+        let members = dir.join("members.jsonl.gz");
+        gz_write(&members, &["{\"question\": 999}".to_owned()]);
+
+        let mut so_train = vec![
+            r#"{"qid": 999, "text": "docker в git"}"#.to_owned(), // excluded devchat
+            r#"{"qid": 1, "text": null}"#.to_owned(), // text None
+            r#"{"qid": 2, "text": "a b"}"#.to_owned(), // toks < 3
+            r#"{"qid": 3, "text": "python 3.12 в git и foo X bar"}"#.to_owned(), // both RU (slot 0) and Latin upper (slot 0) -> picked_ru && picked_lat break
+            r#"{"qid": 4, "text": "foo\n3.12 в git и foo a bar"}"#.to_owned(), // RU fails letter_question across newline, Latin `a` (slot 1)
+            format!(r#"{{"qid": 5, "text": "текст {rare} в дом"}}"#), // RU slot 4
+            r#"{"qid": 6, "text": "foo x bar"}"#.to_owned(), // Latin non-trusted lower (slot 2)
+            r#"{"qid": 7, "text": "a, b c"}"#.to_owned(), // Latin comma_or_code via single-char comma (slot 3)
+            r#"{"qid": 8, "text": "x= b c"}"#.to_owned(), // Latin comma_or_code via operator + non-cyr next (slot 3)
+            r#"{"qid": 9, "text": "foo b bar"}"#.to_owned(), // trusted lower not matching comma/code (None)
+            r#"{"qid": 10, "text": "x= b дом"}"#.to_owned(), // operator with cyr next (None)
+            r#"{"qid": 11, "text": "123 a bar"}"#.to_owned(), // Latin `a` failing letter_question (digits before)
+            r#"{"qid": 12, "text": "foo ! bar"}"#.to_owned(), // non-alphabetic single char
+            r#"{"qid": 13, "text": "дом в лес"}"#.to_owned(), // trusted RU failing classify_ru_letter
+            r#"{"qid": 14, "text": "docker A foo B bar"}"#.to_owned(), // second Latin single letter after picked_lat
+            r#"{"qid": 15, "text": "docker, b git"}"#.to_owned(), // multi-char comma prefix before trusted lower
+        ];
+        // Add extra RU messages so `key[0] % 3 == 0` hits both `keep_cyr == true` and `false`.
+        for i in 0..12 {
+            so_train.push(format!(r#"{{"qid": {}, "text": "текст {freq} в zzzqxv{i}"}}"#, 20 + i));
+        }
+        let so_dev = vec![
+            format!(r#"{{"qid": {kept_qid}, "text": "docker в дом"}}"#),
+            format!(r#"{{"qid": {held_qid}, "text": "docker в дом"}}"#),
+        ];
+        let code_lines = vec![
+            "let x = 1; // кириллица".to_owned(), // skipped (has_cyrillic)
+            "const value a = 1;".to_owned(), // multi-char token skipped before `a` is picked
+            "123 a 456".to_owned(), // single ascii failing letter_question
+            "foo ! bar".to_owned(), // non-ascii-alpha single char
+        ];
+        gz_write(&msg_dir.join("so-train.jsonl.gz"), &so_train);
+        gz_write(&msg_dir.join("so-dev.jsonl.gz"), &so_dev);
+        gz_write(&msg_dir.join("code-train.txt.gz"), &code_lines);
+        gz_write(&msg_dir.join("code-dev.txt.gz"), &code_lines);
+
+        let resources = Resources::new(root.join("resources"));
+        let args: Vec<String> = [
+            "letter-frames",
+            "--messages",
+            msg_dir.to_str().unwrap(),
+            "--members",
+            members.to_str().unwrap(),
+            "--out",
+            out_dir.to_str().unwrap(),
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let report = command(&args, &root, &resources).unwrap();
+        assert!(out_dir.join("manifest-letter.json").is_file(), "{report}");
+        assert!(report["splits"]["dev"]["skipped_holdout"].as_u64().unwrap() >= 1);
+        assert!(report["splits"]["train"]["skipped_devchat"].as_u64().unwrap() >= 1);
+
+        // Error paths: bad JSON line in so file & missing code file.
+        let bad_so = dir.join("bad-so.jsonl.gz");
+        gz_write(&bad_so, &["not json".to_owned()]);
+        assert!(collect_so_letter_strata(&bad_so, "train", false, &HashSet::new(), &HashSet::new(), &tables).is_err());
+        assert!(collect_code_letter_frames(&dir.join("missing.txt.gz"), "train", 10).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

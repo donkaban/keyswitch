@@ -1,7 +1,7 @@
 {
-  "data_revision": "symmetric-short-actions-balanced-legacy-actions-debian-commands-natural-lookahead-three-letter-ambiguity-deferral-lexical-short-pairs-and-unambiguous-latin-citations-after-russian-prose-and-rare-reading-capital-citations-and-closing-quotes-and-stranded-previous-words-and-words-in-capitals-of-settled-pairs-and-common-readings-and-unknown-words-at-text-start-v18",
+  "data_revision": "symmetric-short-actions-balanced-legacy-actions-debian-commands-natural-lookahead-three-letter-ambiguity-deferral-lexical-short-pairs-and-unambiguous-latin-citations-after-russian-prose-and-rare-reading-capital-citations-and-closing-quotes-and-stranded-previous-words-and-words-in-capitals-of-settled-pairs-and-common-readings-and-unknown-words-at-text-start-and-single-letter-after-versioned-terms-v20",
   "epochs": 50,
-  "feature_revision": "learned-ortho-script-length-right-context-origin-identifier-lexicon-line-opening-and-term-frequency-and-capitals-and-capital-spellings-of-settled-pairs-and-common-readings-with-the-next-words-script-and-the-feel-of-unknown-words-at-text-start-v11",
+  "feature_revision": "learned-ortho-script-length-right-context-origin-identifier-lexicon-line-opening-and-term-frequency-and-capitals-and-capital-spellings-of-settled-pairs-and-common-readings-with-the-next-words-script-and-the-feel-of-unknown-words-at-text-start-and-unbiased-single-letter-evidence-v12",
   "training_revision": "identifier-evidence-dropout-one-family-in-three-planned-mass-balance-and-model-verdict-stands-and-threshold-plateau-under-authored-ceiling",
   "lexicon_supplement": {
     "name": "opensubtitles-2018-ru-full-min10-outside-onboard-v2",
@@ -182,8 +182,8 @@
     "scope": "TRAIN only: the word decided at its own boundary (after_origin none). Russian abbreviations the term table counts in Russian technical text at least minimum_abbreviation_count times and abbreviation_dominance times as often as their Latin keys (`тз`, not `зк`), no lexicon word, typed as intended after the left context of a Russian row, keep; Latin terms counted at least minimum_term_count times whose Cyrillic reading is nothing, typed in the Russian layout in the same place, convert; three frames for every such term and abbreviation (the budgets cover both classes whole: a candidate that framed 800 of the 1752 terms and all 802 abbreviations kept `тз` but missed `тзь` for `npm`), the boundaries of the capital citations. Motivation: the corpus v27 candidate converted `тз` to `np` (p=0.993), `2фа`, `кз` and `ви` in the owner's typing while the token's count pulled the other way without a frame to learn from (tools/train_context_action_model.counted_token_curriculum). Not used while a frozen base is named: its frames moved the shared frequency features, and the `ша` before `hello` stayed `ша` (corpus v27 and v28 candidates)."
   },
   "frozen_base": {
-    "artifact": "model/context_v3/frozen-base-48a863e75bb6.json",
-    "sha256": "9a3486e87873a3e74fc6d27f80111deff945d0986ba6eb8dd55c632cef7b5ace",
+    "artifact": "model/context_v3/frozen-base-a87b3715a517.json",
+    "sha256": "408f72d05679a763b3a01754b7c85aaca753d0a809e6ec4eede440cfbb2d2433",
     "labels": {
       "artifact": "model/context_v3/frozen-base.json",
       "sha256": "5129029cdda9ffc2c6e67d8212ea8a7ede710764089ebde53c00b0ddc30ff6ae"
@@ -198,21 +198,51 @@
       }
     },
     "heads": {
-      "upper": {
-        "maximum_features": 4000
-      },
-      "common": {
-        "maximum_features": 3000
+      "letter": {
+        "maximum_features": 5000
       }
     },
-    "scope": "The pair context-v3-48a863e75bb6 of 0.65.0 to 0.71.2, every weight fixed: its kept-neighbour question and every head are carried as shipped, and the upper-case head is fitted onto it. The lone-word head's frames are labelled with the counts it was fitted with (carried.alone) and the answers of the corpus v37 model (labels). The upper-case head: a token of two to five letters in capitals, all Latin or all Cyrillic, whose other reading is letters too, with no letter before it in the field or with more Cyrillic letters than Latin ones before it, one of whose readings a source of the capitals table spells in capitals, a currency code or a form the Russian lexicon writes in capitals (a token no source spells so stays the frozen model's), and whose counts settle the reading (context_action_features.upper_settled): a pair both of whose readings are spelled in capitals at least 32 times in one source, the larger within 3 binary orders of the smaller (`СШ` 214 and `CI` 389), or whose Cyrillic reading Russian prose uses at least 8 192 times in any case (`мы` 66 830, a word typed with Caps Lock), is alive and stays with the frozen model and the lone-word, short-message and known-reply heads, as in 0.73.0, asked at its own boundary, again beside its next word and beside a next word kept as typed (context_action_features.upper_question); it reads how often Russian web and news text and Russian technical text spell each reading in capitals (resources/models/context-capitals-frequency.json, ks-train capitals), by how many binary orders the Latin reading's count outnumbers the Cyrillic one's, whether the Latin reading is a currency code of ISO 4217 and the Cyrillic one a form the Russian lexicon writes in capitals, how often Russian prose uses the Cyrillic reading in any case against how often English prose or Russian technical text use the Latin one (a word typed with Caps Lock is that word), whether the lexicons know each reading, the letters, a letter no Russian word starts with, the boundary and how the word after it was given, each read with whether text stands before it; no letters and no copy of the shared features. The lone-word, short-message and known-reply heads, which read caseless counts, no longer answer a token of the head's class. The common-reading head is fitted onto it too: a token of two or three Russian letters typed in the Russian layout after text with letters, that Russian text uses at least fifty times while English prose or Russian technical text use its Latin reading at least fifty times too and the lexicon does not hold it (context_action_features.common_question); it reads where the token stands on its line, how Russian the word before it reads, how often each reading comes right after a word of Cyrillic letters in Russian technical text (the after_cyrillic section of resources/models/context-short-frequency.json, ks-train short) and the counts the short-token head reads; no letters and no copy of the shared features. Motivation: the pair of 0.71.2 turned `ру` after a Russian word into `he` at p=1.00, having learned `ру` from English sentences typed in the Russian layout, where it opens the line. Motivation (an authored battery on the engine, 10.11.2026): the pair of 0.71.2 left 9 of 74 Latin abbreviations typed in the Russian layout alone as typed (`ЛЯЕ` for `KZT` kept at p=0.992), converted `BYN` typed as meant into `ИНТ` (the short-message head counted `инт` 217 times and `byn` 6, in no case), turned `ЦА` sent alone into `WF` (the lone-word head) and left 40 of 56 Russian abbreviations typed in the English layout alone as typed (`CCCH` for `СССР` at p=0.994): every count it read was caseless, and in capitals a token is another word. Answering alive pairs, development candidate a4d2e926e7d0 of corpus v86 kept `VS`, `NS`, `TOT`, `JY` sent alone for `МЫ`, `ТЫ`, `ЕЩЕ`, `ОН` (the authored battery of words in capitals)."
+    "scope": "The installed pair context-v3-a87b3715a517 (corpus v88, shipped in 0.74.0 to 0.78.0), every weight fixed except the refitted single-letter head `letter|`: carried with `ks-train carry --refit letter` onto model/context_v3/frozen-base-a87b3715a517.json (117 568 non-letter weights preserved verbatim). The single-letter head answers a one-letter token right after a Latin word or after a Latin word followed by numeric/version tokens on the same line (`glm 5.4 c`, `python 3.12 b`, `gemini 4 neon c`), using compact, role-free, letter-unbiased evidence factored by (after_origin, case, trusted_ru, clause_cyr) without copying shared lexical features."
   },
   "letter_curriculum": {
-    "term_sentences": 1500,
-    "english_sentences": 1500,
+    "term_sentences": 3000,
+    "english_sentences": 10000,
     "minimum_term_count": 50,
+    "version_variants": true,
     "sample_weight": 1.0,
-    "scope": "TRAIN only: a Russian TRAIN sentence's word of one letter (а и в с к у о я) with the word before it replaced by a Latin term Russian technical text counts at least minimum_term_count times and at least as often as English prose does (or the term alone before it, one sentence in three); typed in the English layout the letter waits at its boundary and converts beside its next word, converted or kept as typed (another term); typed as written it keeps. An English TRAIN sentence's word between two words replaced by the Latin keys of one of those letters waits and keeps beside its next word; an English word of one letter keeps at its boundary and beside it (tools/train_context_action_model.letter_curriculum)."
+    "convert_weight": 1.25,
+    "wait_weight": 1.0,
+    "captured": {
+      "train": [
+        [
+          "model/context_v3/captured/manifest-letter.json",
+          "so-letter-russian-train.jsonl.xz"
+        ],
+        [
+          "model/context_v3/captured/manifest-letter.json",
+          "so-letter-latin-train.jsonl.xz"
+        ],
+        [
+          "model/context_v3/captured/manifest-letter.json",
+          "code-letter-train.jsonl.xz"
+        ]
+      ],
+      "development": [
+        [
+          "model/context_v3/captured/manifest-letter.json",
+          "so-letter-russian-dev.jsonl.xz"
+        ],
+        [
+          "model/context_v3/captured/manifest-letter.json",
+          "so-letter-latin-dev.jsonl.xz"
+        ],
+        [
+          "model/context_v3/captured/manifest-letter.json",
+          "code-letter-dev.jsonl.xz"
+        ]
+      ]
+    },
+    "scope": "TRAIN and DEVELOPMENT: single-letter head factored by (after_origin, case, trusted_ru, clause_cyr), without per-letter memorization biases, role-free and without lexical shared-feature copy; 1D neighbour frequency marginals, 6-level dominance bands, ASCII-only next-word length/case/dominance, manual-switch Cyrillic KeptNextWord frames, consecutive trusted-letter Russian pairs, clause-internal English product-name positives, line-start all-caps identifier contrasts, over corpus letter_curriculum and stratified real ru.stackoverflow + code frames (manifest-letter.json, schema 2; devchat excluded by qid; dev half 0..7)."
   },
   "abbreviation_curriculum": {
     "frames_per_form": 2,

@@ -158,7 +158,7 @@ fn main() {
             }
         }
     }
-    if matches!(arguments.first().map(String::as_str), Some("messages" | "terms" | "alnum" | "short" | "capitals" | "sources" | "select" | "devchat-messages")) {
+    if matches!(arguments.first().map(String::as_str), Some("messages" | "terms" | "alnum" | "short" | "capitals" | "sources" | "select" | "devchat-messages" | "letter-frames")) {
         let root = PathBuf::from(option(&arguments, "--tree").expect("--tree is required"));
         let resources = ks_lang::Resources::with_speller(root.join("resources"), ks_hunspell::hunspell_speller(ks_config::history::data_dir()));
         match ks_train::messages::command(&arguments, &root, &resources) {

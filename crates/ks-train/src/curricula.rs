@@ -44,6 +44,9 @@ const KEPT_NEIGHBOUR_FRAMES_PER_WORD: usize = 3;
 const KEPT_NEIGHBOUR_MIN_LETTERS: usize = 2;
 const KEPT_CONTEXT_WORD_MAX_CHARACTERS: usize = 5;
 const LETTER_CURRICULUM_MESSAGE_START_MODULUS: usize = 3;
+const LETTER_CURRICULUM_VERSIONS: [&str; 8] = ["2", "3", "4", "5.4", "3.12", "18.04", "2.1", "12"];
+const LETTER_CURRICULUM_RARE_MAX: u64 = 50;
+const LETTER_CURRICULUM_PROSE_MIN: u64 = 64;
 const LONE_WORD_BOUNDARIES: [(&str, &str); 9] = [("enter", "\n"), ("enter", ""), ("tab", "\t"), ("tab", ""), ("punctuation", "."), ("punctuation", ","), ("punctuation", "?"), ("punctuation", "!"), ("pause", "")];
 const LONE_WORD_SPLIT_MODULUS: usize = 10;
 const ACTION_FEATURE_BEFORE_CONTEXT_CHARACTERS: i64 = 512;
@@ -191,15 +194,25 @@ fn term_typed(term: &str) -> String {
     reading(&if capitals { pystr::upper(term) } else { term.to_owned() }, 0)
 }
 
-fn technical_terms(tools: &Tools, minimum: u64) -> Vec<String> {
+fn technical_terms_in(tools: &Tools, minimum: u64, upper: Option<u64>) -> Vec<String> {
     let mut terms = Vec::new();
     tools.tables.term("latin").for_each(|term, count| {
-        if count >= minimum && count >= tools.count("english", term) && pystr::len(term) > 1 && letters_only_lower(term) && !tools.is_refused(&[term]) {
+        if count >= minimum
+            && upper.is_none_or(|maximum| count < maximum)
+            && count >= tools.count("english", term)
+            && pystr::len(term) > 1
+            && letters_only_lower(term)
+            && !tools.is_refused(&[term])
+        {
             terms.push(term.to_owned());
         }
     });
     terms.sort();
     terms
+}
+
+fn technical_terms(tools: &Tools, minimum: u64) -> Vec<String> {
+    technical_terms_in(tools, minimum, None)
 }
 
 /// `capital_citation_curriculum`.
@@ -1004,21 +1017,40 @@ pub fn counted_token_curriculum(tools: &Tools, source_rows: &[CorpusRow], option
         "scope": "TRAIN only: counted Russian abbreviations (keep) and counted Latin terms typed in the Russian layout (convert) after Russian prose, decided at their own boundary (counted_token_curriculum)."}))
 }
 
+fn rare_technical_terms(tools: &Tools, maximum: u64) -> Vec<String> {
+    technical_terms_in(tools, 1, Some(maximum))
+}
+
 /// `letter_curriculum`.
 pub fn letter_curriculum(tools: &Tools, source_rows: &[CorpusRow], options: &Value) -> Curriculum {
     let (term_sentences, english_sentences) = (options.int("term_sentences").to::<usize>(), options.int("english_sentences").to::<usize>());
     let terms = ContextRing::new(technical_terms(tools, options.int("minimum_term_count").to::<u64>()));
     if (term_sentences == 0 && english_sentences == 0) || terms.is_empty() {
-        return (Vec::new(), json!({"frames": 0, "scope": "not used"}));
+        return not_used();
     }
+    let version_variants = options.is_true("version_variants");
+    let rare_terms = ContextRing::new(if version_variants { rare_technical_terms(tools, LETTER_CURRICULUM_RARE_MAX) } else { Vec::new() });
     let weight = options.float("sample_weight");
+    let convert_weight = options.float_or("convert_weight", 1.0);
+    let wait_weight = options.float_or("wait_weight", 1.0);
     let mut letters: Vec<String> = TRUSTED_SINGLE_LETTER_WORDS.iter().map(|letter| reading(letter, 1)).collect();
     letters.sort();
     let frame = |identifier: String, word: &str, group: i64, before: &str, after: &str, action: ContextAction, category: &str, origin: AfterOrigin| {
+        let factor = match action {
+            Convert => convert_weight,
+            Wait => wait_weight,
+            Keep | Suggest => 1.0,
+        };
         let field = public_field(application_of(&identifier), before, after);
-        ActionRow::new(identifier, word, group, field, "space", action, category, " ").weighing(weight).originating(origin)
+        ActionRow::new(identifier, word, group, field, "space", action, category, " ").weighing(weight * factor).originating(origin)
+    };
+    let pause_frame = |identifier: String, word: &str, group: i64, before: &str, action: ContextAction, category: &str| {
+        let factor = if action == Wait { wait_weight } else { 1.0 };
+        let field = public_field(application_of(&identifier), before, "");
+        ActionRow::new(identifier, word, group, field, "pause", action, category, "").weighing(weight * factor).originating(AfterOrigin::None)
     };
     let mut sentences: [BTreeMap<String, [String; 4]>; 2] = [BTreeMap::new(), BTreeMap::new()];
+    let mut english_prose_words: BTreeSet<String> = BTreeSet::new();
     for item in monolingual_rows(source_rows) {
         for triple in item.tokens.windows(3) {
             let (previous, current, following) = (triple[0], triple[1], triple[2]);
@@ -1038,10 +1070,17 @@ pub fn letter_curriculum(tools: &Tools, source_rows: &[CorpusRow], options: &Val
             if item.group == 1 && TRUSTED_SINGLE_LETTER_WORDS.contains(&word) {
                 sentences[1].insert(key, [text.get(..previous.0).unwrap_or_default().to_owned(), word.to_owned(), after.to_owned(), String::new()]);
             } else if item.group == 0 && pystr::isalpha(previous_word) {
+                if version_variants {
+                    let folded = pystr::casefold(previous_word);
+                    if tools.count("english", &folded) >= LETTER_CURRICULUM_PROSE_MIN && pystr::len(&folded) >= 2 {
+                        english_prose_words.insert(folded);
+                    }
+                }
                 sentences[0].insert(key, [text.get(..previous.0).unwrap_or_default().to_owned(), previous_word.to_owned(), word.to_owned(), after.to_owned()]);
             }
         }
     }
+    let prose_ring = ContextRing::new(english_prose_words.into_iter().collect());
     let mut rows: Vec<ActionRow> = Vec::new();
     let mut counts = Counts::default();
     let ranked = |table: &BTreeMap<String, [String; 4]>, purpose: &str| -> Vec<String> {
@@ -1049,21 +1088,79 @@ pub fn letter_curriculum(tools: &Tools, source_rows: &[CorpusRow], options: &Val
         keys.sort_by_cached_key(|key| sha256(&format!("letter-{purpose}:{key}")));
         keys
     };
+    let pick_term = |id: &str, slot: &str| -> String {
+        if version_variants && !rare_terms.is_empty() && variant_choice(id, slot, 2) == 0 {
+            rare_terms.choice(id, slot).to_owned()
+        } else {
+            terms.choice(id, slot).to_owned()
+        }
+    };
     use AfterOrigin::{KeptNextWord, None as NoOrigin, PlannedNextConversion};
     for key in ranked(&sentences[1], "term").into_iter().take(term_sentences) {
         let [prose, word, after, _] = &sentences[1][&key];
         let identifier = format!("letter-term:{}", hex_digest(&key));
-        let term = terms.choice(&identifier, "term");
-        let other = terms.choice(&identifier, "next-term");
+        let term = pick_term(&identifier, "term");
+        let term2 = pick_term(&identifier, "term2");
+        let other = pick_term(&identifier, "next-term");
+        let ver = LETTER_CURRICULUM_VERSIONS[variant_choice(&identifier, "ver", LETTER_CURRICULUM_VERSIONS.len())];
+        let span = if version_variants {
+            match variant_choice(&identifier, "span-shape", 4) {
+                0 => term.clone(),
+                1 => format!("{term} {ver}"),
+                2 => format!("{term} {ver} {term2}"),
+                _ => format!("{term} {ver} {term2} {}", pick_term(&identifier, "term3")),
+            }
+        } else {
+            term.clone()
+        };
         let start = variant_choice(&identifier, "message-start", LETTER_CURRICULUM_MESSAGE_START_MODULUS) == 0;
-        let before = if start { format!("{term} ") } else { format!("{prose}{term} ") };
+        let before = if start { format!("{span} ") } else { format!("{prose}{span} ") };
         let keys = reading(word, 1);
+        let kept_after = if version_variants && variant_choice(&identifier, "next-ver", 6) == 0 {
+            LETTER_CURRICULUM_VERSIONS[variant_choice(&identifier, "ver2", LETTER_CURRICULUM_VERSIONS.len())]
+        } else if version_variants && !start && !prose.trim().is_empty() && !prose_ring.is_empty() && variant_choice(&identifier, "next-en-term", 4) == 0 {
+            // Inside a Russian phrase, Latin product/model names often coincide with English words (e.g. `sonnet`, `flash`, `spark`).
+            prose_ring.choice(&identifier, "next-en-term").as_str()
+        } else {
+            other.as_str()
+        };
         rows.push(frame(format!("{identifier}:own"), &keys, 0, &before, "", Wait, "letter_term", NoOrigin));
         rows.push(frame(format!("{identifier}:planned"), &keys, 0, &before, after, Convert, "letter_term", PlannedNextConversion));
-        rows.push(frame(format!("{identifier}:kept"), &keys, 0, &before, other, Convert, "letter_term", KeptNextWord));
+        rows.push(frame(format!("{identifier}:kept"), &keys, 0, &before, kept_after, Convert, "letter_term", KeptNextWord));
         rows.push(frame(format!("{identifier}:own-keep"), word, 1, &before, "", Keep, "letter_term_kept", NoOrigin));
-        rows.push(frame(format!("{identifier}:planned-keep"), word, 1, &before, other, Keep, "letter_term_kept", PlannedNextConversion));
+        rows.push(frame(format!("{identifier}:planned-keep"), word, 1, &before, other.as_str(), Keep, "letter_term_kept", PlannedNextConversion));
         rows.push(frame(format!("{identifier}:kept-keep"), word, 1, &before, after, Keep, "letter_term_kept", KeptNextWord));
+        if version_variants {
+            // Manual layout switch back to Russian before typing the following Cyrillic word (`KeptNextWord` + `after_script:ru`).
+            rows.push(frame(format!("{identifier}:kept-ru"), &keys, 0, &before, after, Convert, "letter_term", KeptNextWord));
+            // Two consecutive Russian single-letter words typed in the English layout (`docker b d ...` -> `docker и в ...`).
+            if TRUSTED_SINGLE_LETTER_WORDS.contains(&after.as_str()) {
+                let after_keys = reading(after, 1);
+                rows.push(frame(format!("{identifier}:kept-pair"), &keys, 0, &before, &after_keys, Convert, "letter_term", KeptNextWord));
+            }
+            rows.push(pause_frame(format!("{identifier}:pause"), &keys, 0, &before, Wait, "letter_term"));
+            rows.push(pause_frame(format!("{identifier}:pause-keep"), word, 1, &before, Keep, "letter_term_kept"));
+            let upper = pystr::upper(&keys);
+            if variant_choice(&identifier, "upper-keep", 3) == 0 {
+                rows.push(frame(format!("{identifier}:upper-own"), &upper, 0, &before, "", Keep, "letter_upper_kept", NoOrigin));
+                rows.push(frame(format!("{identifier}:upper-kept"), &upper, 0, &before, other.as_str(), Keep, "letter_upper_kept", KeptNextWord));
+                rows.push(frame(format!("{identifier}:upper-kept-ru"), &upper, 0, &before, after, Keep, "letter_upper_kept", KeptNextWord));
+                rows.push(frame(format!("{identifier}:upper-planned"), &upper, 0, &before, after, Keep, "letter_upper_kept", PlannedNextConversion));
+            }
+            if variant_choice(&identifier, "punct-keep", 5) == 0 {
+                let mut punct = frame(format!("{identifier}:punct-keep"), &keys, 0, &before, "", Keep, "letter_punct_kept", NoOrigin);
+                ")".clone_into(&mut punct.literal_tail);
+                rows.push(punct);
+            }
+            if !prose.is_empty() && !prose_ring.is_empty() && variant_choice(&identifier, "sent-end", 4) == 0 {
+                let ru_end = prose.trim_end().trim_end_matches(['.', '!', '?', ',', ':', ';']);
+                if !ru_end.is_empty() {
+                    let after_end = format!("{ru_end}. {span} ");
+                    let en_next = prose_ring.choice(&identifier, "end-next");
+                    rows.push(frame(format!("{identifier}:end-kept"), &keys, 0, &after_end, en_next, Keep, "letter_after_sentence_end", KeptNextWord));
+                }
+            }
+        }
         counts.add("term_sentences");
         counts.add_by("message_start", i64::from(start));
     }
@@ -1074,18 +1171,87 @@ pub fn letter_curriculum(tools: &Tools, source_rows: &[CorpusRow], options: &Val
         if pystr::len(word) == 1 {
             rows.push(frame(format!("{identifier}:own"), word, 0, &before, "", Keep, "letter_english_word", NoOrigin));
             rows.push(frame(format!("{identifier}:kept"), word, 0, &before, after, Keep, "letter_english_word", KeptNextWord));
+            if version_variants {
+                rows.push(pause_frame(format!("{identifier}:pause"), word, 0, &before, Keep, "letter_english_word"));
+            }
             counts.add("english_letters");
             continue;
         }
         let letter = &letters[variant_choice(&identifier, "letter", letters.len())];
         rows.push(frame(format!("{identifier}:own"), letter, 0, &before, "", Wait, "letter_english", NoOrigin));
         rows.push(frame(format!("{identifier}:kept"), letter, 0, &before, after, Keep, "letter_english", KeptNextWord));
+        if version_variants {
+            rows.push(pause_frame(format!("{identifier}:pause"), letter, 0, &before, Wait, "letter_english"));
+            let ver = LETTER_CURRICULUM_VERSIONS[variant_choice(&identifier, "en-ver", LETTER_CURRICULUM_VERSIONS.len())];
+            let ver_before = format!("{prose}{previous_word} {ver} ");
+            // Match the real share of versioned tokens so `after_ver:1` does not accumulate a spurious Keep bias.
+            if variant_choice(&identifier, "en-ver-keep", 6) == 0 {
+                rows.push(frame(format!("{identifier}:ver-own"), letter, 0, &ver_before, "", Wait, "letter_english_ver", NoOrigin));
+                rows.push(pause_frame(format!("{identifier}:ver-pause"), letter, 0, &ver_before, Wait, "letter_english_ver"));
+                rows.push(frame(format!("{identifier}:ver-kept"), letter, 0, &ver_before, after, Keep, "letter_english_ver", KeptNextWord));
+            }
+            // An English prose word opening a versioned Latin term span (e.g. `compare gemini 4 neon c glm 5.4`).
+            if !prose_ring.is_empty() && variant_choice(&identifier, "en-lead-term", 6) == 0 {
+                let lead = prose_ring.choice(&identifier, "lead");
+                let t1 = pick_term(&identifier, "et1");
+                let t2 = pick_term(&identifier, "et2");
+                let t3 = pick_term(&identifier, "et3");
+                let lead_before = if variant_choice(&identifier, "et-shape", 2) == 0 {
+                    format!("{lead} {t1} {ver} {t2} ")
+                } else {
+                    format!("{lead} {t1} {ver} ")
+                };
+                rows.push(frame(format!("{identifier}:lead-own"), letter, 0, &lead_before, "", Wait, "letter_english_lead", NoOrigin));
+                rows.push(frame(format!("{identifier}:lead-kept"), letter, 0, &lead_before, &t3, Keep, "letter_english_lead", KeptNextWord));
+            }
+            // Genuine English article `a` / pronoun `i` right after a Latin term (with or without version).
+            if variant_choice(&identifier, "en-art", 4) == 0 {
+                let t1 = pick_term(&identifier, "at1");
+                let art = if variant_choice(&identifier, "art-pick", 2) == 0 { "a" } else { "i" };
+                let art_before = if variant_choice(&identifier, "art-ver", 2) == 0 { format!("{t1} {ver} ") } else { format!("{t1} ") };
+                rows.push(frame(format!("{identifier}:art-own"), art, 0, &art_before, "", Keep, "letter_english_word", NoOrigin));
+                rows.push(frame(format!("{identifier}:art-kept"), art, 0, &art_before, after, Keep, "letter_english_word", KeptNextWord));
+            }
+            let upper = pystr::upper(letter);
+            if variant_choice(&identifier, "en-upper", 6) == 0 {
+                rows.push(frame(format!("{identifier}:u-own"), &upper, 0, &ver_before, "", Keep, "letter_english_upper", NoOrigin));
+                rows.push(frame(format!("{identifier}:u-kept"), &upper, 0, &ver_before, after, Keep, "letter_english_upper", KeptNextWord));
+            }
+            // All-caps identifier pairs opening a line (`FOO c BAR`) without preceding Cyrillic stay Latin.
+            if pystr::len(previous_word) >= 2 && pystr::len(after) >= 2 && variant_choice(&identifier, "en-upper-ctx", 12) == 0 {
+                let u_before = format!("{} ", pystr::upper(previous_word));
+                rows.push(frame(format!("{identifier}:uctx-kept"), letter, 0, &u_before, &pystr::upper(after), Keep, "letter_english_upper_ctx", KeptNextWord));
+            }
+        }
         counts.add("english_sentences");
     }
     let frames = rows.len();
     (rows, json!({"frames": frames, "counts": counts.report(), "sample_weight": weight,
-        "candidates": {"terms": terms.len(), "russian_sentences": sentences[1].len(), "english_sentences": sentences[0].len()},
-        "scope": "TRAIN only: a word of one letter after a counted technical term in Russian sentences and in place of a word of English ones, at its boundary and beside its next word (letter_curriculum)."}))
+        "candidates": {"terms": terms.len(), "rare_terms": rare_terms.len(), "russian_sentences": sentences[1].len(), "english_sentences": sentences[0].len()},
+        "scope": "A word of one letter after a technical term (including rare and versioned spans when version_variants is enabled) in Russian sentences and in English sentences, at its boundary, pause and beside its next word (letter_curriculum)."}))
+}
+
+/// Combined single-letter head curriculum: corpus `letter_curriculum` plus real captured `ru.stackoverflow` and code
+/// frames (`captured_head_curriculum_with_wait`, preserving `wait` labels at open boundaries).
+pub fn letter_head_curriculum(tools: &Tools, split: &str, source_rows: &[CorpusRow], options: &Value) -> Result<Curriculum, String> {
+    #[derive(serde::Serialize)]
+    struct Report<T> {
+        frames: usize,
+        synthetic: T,
+        captured: T,
+    }
+    let (mut rows, synthetic) = letter_curriculum(tools, source_rows, options);
+    let (mut captured_rows, captured) = crate::captured::captured_head_curriculum_with_wait(
+        tools,
+        split,
+        options,
+        &|item| features::letter_question(&item.original, &item.alternative, &item.field.before),
+        "letter",
+    )?;
+    rows.append(&mut captured_rows);
+    let dumped = ks_text::json::dumps(&Report { frames: rows.len(), synthetic, captured }, &ks_text::JsonOptions::default());
+    let report = ks_text::json::loads(&dumped).map_err(|error| error.to_string())?;
+    Ok((rows, report))
 }
 
 /// What the labelling base answers on a frame, or None when the profiles' answers differ.
@@ -1374,4 +1540,120 @@ pub fn feel_curriculum(tools: &Tools, split: &str, source_rows: &[CorpusRow], op
     let frames = rows.len();
     Ok((rows, json!({"frames": frames, "items": counts.report(), "held_out": held.digests.len(), "sample_weight": weight,
         "scope": "words of four letters or more that neither reading's lexicon knows, alone in a field a reader read empty, typed as meant (keep) and in the other layout (convert), at a space and at one more boundary: the focus words of this split's documents and words made up from this split's share of the prose tables (feel_curriculum)."})))
+}
+
+#[cfg(test)]
+mod letter_variant_tests {
+    use super::*;
+    use crate::tools::reference_models;
+    use ks_lang::Resources;
+    use std::path::Path;
+
+    fn make_row(id: usize, group: i64, text: &str) -> CorpusRow {
+        let (head, last) = text.rsplit_once(' ').expect("multi-word test row");
+        CorpusRow {
+            identifier: format!("row-{id}"),
+            original: last.to_owned(),
+            group: Some(group),
+            before: format!("{head} "),
+            after: String::new(),
+            family: format!("fam-{id}"),
+            document: format!("doc-{id}"),
+            spacing: " ".to_owned(),
+            literal_tail: String::new(),
+            layout_representable: true,
+            split: "train".to_owned(),
+            quarantine_reasons: Vec::new(),
+            lemma: last.to_owned(),
+            language: if group == 1 { "ru".to_owned() } else { "en".to_owned() },
+            source: "test".to_owned(),
+            source_file: "test".to_owned(),
+            source_sentence: format!("{id}"),
+            source_token: "1".to_owned(),
+            space_before: String::new(),
+            upos: "NOUN".to_owned(),
+            features: String::new(),
+            misc: String::new(),
+            alignment: String::new(),
+        }
+    }
+
+    #[test]
+    fn letter_curriculum_with_version_variants_and_head_error_path() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let resources = Resources::new(root.join("resources"));
+        let portable = reference_models(&root, &resources, false).unwrap();
+        let tools = Tools::new(&root, resources, portable, BTreeSet::new()).unwrap();
+
+        let mut source_rows = Vec::new();
+        // Russian sentences with single-letter words, consecutive single-letter pair (`и в`), and punctuation-only prefix (`... `).
+        let ru_templates = [
+            "сегодня я пишу письмо другу",
+            "утром он и в дом зашёл",
+            "вчера мы с другом у моря",
+            "большой город к нему едут люди",
+            "работа и задача а потом результат",
+            "вечером в лесу и на горе",
+            "история о жизни и в дороге",
+        ];
+        for (i, &prefix) in ["", "привет, ", "смотри: ", "давай ", "снова ", "теперь ", "тут ", "там "].iter().enumerate() {
+            for (j, &sent) in ru_templates.iter().enumerate() {
+                source_rows.push(make_row(i * 20 + j, 1, &format!("{prefix}{sent}")));
+            }
+        }
+        // Multiple punctuation-only prefixes (`...`, `!!!`, etc.) before `word и next` so `sent-end` hits `ru_end.is_empty()`.
+        for (i, &word) in ["дом", "сад", "лес", "мир", "год", "час", "день", "путь", "город", "вечер", "утро", "слово"].iter().enumerate() {
+            source_rows.push(make_row(300 + i, 1, &format!("... {word} и море")));
+        }
+        // English sentences with single-letter `a`/`I`, multi-letter words, and a 1-letter `after` (`we saw a`).
+        let en_templates = [
+            "the weather is good today and people work",
+            "I think a house stands on the hill",
+            "she said that letters come through here",
+            "we saw a dog near the river",
+            "quick brown fox jumps over lazy dog",
+            "bright morning light shines across green river",
+            "simple clear code runs fast every time",
+            "modern server cluster handles heavy network traffic",
+        ];
+        for (i, &prefix) in ["", "well ", "now ", "then ", "also ", "just ", "here ", "still "].iter().enumerate() {
+            for (j, &sent) in en_templates.iter().enumerate() {
+                source_rows.push(make_row(500 + i * 20 + j, 0, &format!("{prefix}{sent}")));
+            }
+        }
+
+        let opts_variants = json!({
+            "term_sentences": 80,
+            "english_sentences": 80,
+            "minimum_term_count": 20,
+            "sample_weight": 1.0,
+            "convert_weight": 2.0,
+            "wait_weight": 1.5,
+            "version_variants": true,
+        });
+        let (rows, report) = letter_curriculum(&tools, &source_rows, &opts_variants);
+        assert!(!rows.is_empty(), "{report}");
+        assert!(rows.iter().any(|r| r.identifier.ends_with(":kept-pair")), "consecutive single-letter pair covered");
+        assert!(rows.iter().any(|r| r.identifier.ends_with(":end-kept")), "sentence-end variant covered");
+        assert!(rows.iter().any(|r| r.identifier.ends_with(":uctx-kept")), "all-caps context variant covered");
+
+        // Cover `prose_ring.is_empty()` with `version_variants: true` (Russian-only rows) and `rare_terms.is_empty()`.
+        let ru_only: Vec<CorpusRow> = source_rows.iter().filter(|r| r.group == Some(1)).cloned().collect();
+        assert!(!letter_curriculum(&tools, &ru_only, &opts_variants).0.is_empty());
+        let refused_rare: BTreeSet<String> = rare_technical_terms(&tools, LETTER_CURRICULUM_RARE_MAX)
+            .into_iter()
+            .flat_map(|term| crate::physical::expanded_aliases(&term))
+            .collect();
+        let no_rare_tools = Tools::new(&root, tools.resources.clone(), tools.portable.clone(), refused_rare).unwrap();
+        assert!(!letter_curriculum(&no_rare_tools, &source_rows, &opts_variants).0.is_empty());
+
+        // Cover `version_variants: false` and `letter_head_curriculum` error propagation.
+        let mut opts_plain = opts_variants.clone();
+        opts_plain["version_variants"] = json!(false);
+        assert!(!letter_curriculum(&tools, &source_rows, &opts_plain).0.is_empty());
+
+        let mut bad_head = opts_variants;
+        bad_head["captured"] = json!({"train": [["/nonexistent/manifest.json", "missing.jsonl.xz"]]});
+        assert!(letter_head_curriculum(&tools, "train", &source_rows, &bad_head).is_err());
+    }
 }

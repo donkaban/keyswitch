@@ -2,7 +2,7 @@
 
 use super::logging::technical_event;
 use super::*;
-use ks_context::context_action_features::{cyrletter_question, resume_question, sign_token_asked, term_question, variable_question};
+use ks_context::context_action_features::{cyrletter_question, sign_token_asked, term_question, variable_question};
 use ks_context::context_model::{AfterOrigin, BeforeOrigin};
 use ks_context::context_policy::{DecideOptions as PolicyOptions, STRANDED_SHORT_WORD_REASON};
 use ks_context::input_context::CONTEXT_TTL;
@@ -135,6 +135,7 @@ impl EngineCore {
         // conversion - also ends a converted or kept word's claim on the next word.
         self.provisional = None;
         self.paused_conversion = None;
+        self.pending_boundary_sign = None;
         self.kept = Vec::new();
     }
 
@@ -865,7 +866,8 @@ impl EngineCore {
                 taken.push(word.clone());
                 if let Some(model) = &self.context_policy.model
                     && action == Some("convert")
-                    && ((model.answers_resume && resume_question(&previous.original, &previous.replacement, &field.before, &next_replacement, origin))
+                    && ((model.answers_resume && model.asks_resume(&previous.original, &previous.replacement, &field.before, &next_replacement, origin))
+                        || (model.answers_letters && model.asks_letter(&previous.original, &previous.replacement, &field.before))
                         || (model.answers_cyrletter && cyrletter_question(&previous.original, &previous.replacement, &field.before, "space")))
                 {
                     resumed.push(word.clone());
@@ -910,5 +912,154 @@ impl EngineCore {
             );
         }
         Ok(plan)
+    }
+
+    /// Remember a layout-dependent punctuation sign right after a kept word (`docker?` or `docker/ `)
+    /// so that if the next word converts into the sign's intended layout, the sign converts with it.
+    ///
+    /// `?` (`Shift+/` in US -> `,` in RU) is a boundary key, so its following space arrives separately
+    /// (`input.rs`); `/` (`/` in US -> `.` in RU) is joined into the token until its space commits it.
+    /// URLs and multi-segment paths (`https://site.com/`, `a/b/`) are excluded so real paths stay intact.
+    pub fn record_boundary_sign(&mut self, strokes: &[Stroke], boundary: &Stroke, source_group: i64, application: &str) {
+        if !self.context_assists() || boundary.deferred {
+            return;
+        }
+        let Some(&target_group) = self.other_groups(source_group).first() else {
+            return;
+        };
+        let target = target_group.to::<i32>();
+        let (kind, stem_strokes, sign, space) = if boundary.character == "?" && boundary.character_for(target) == "," {
+            let text = text_for_group(strokes, source_group);
+            if !any_alpha(&text) || text.contains(['/', '\\', ':']) {
+                return;
+            }
+            (BoundarySignKind::Comma, strokes, boundary.clone(), None)
+        } else if boundary.character == " " && strokes.len() >= 2 {
+            let last = strokes.last().expect("at least two strokes");
+            if last.character != "/" || last.character_for(target) != "." {
+                return;
+            }
+            let stem = &strokes[..strokes.len() - 1];
+            let stem_text = text_for_group(stem, source_group);
+            if !any_alpha(&stem_text)
+                || !stem.iter().all(|stroke| {
+                    pystr::isalpha(&stroke.character)
+                        || stroke.character == "-"
+                        || stroke.character.chars().all(|c| c.is_ascii_digit())
+                })
+            {
+                return;
+            }
+            (BoundarySignKind::Period, stem, last.clone(), Some(boundary.clone()))
+        } else {
+            return;
+        };
+        let stem_source = text_for_group(stem_strokes, source_group);
+        let stem_target = text_for_group(stem_strokes, target_group);
+        if !self.known_reading(source_group, &stem_source) && self.known_reading(target_group, &stem_target) {
+            return;
+        }
+        self.pending_boundary_sign = Some(PendingBoundarySign {
+            kind,
+            sign,
+            space,
+            source_group,
+            target_group,
+            window: self.focus_or_zero(),
+            deadline: self.monotonic() + CONTEXT_TTL,
+            application: application.to_owned(),
+        });
+    }
+
+    /// Whether `kind` typed in the English layout after an English word matches the case of the converted Russian
+    /// word that follows: `?` -> `,` only before a lowercase word (`docker? ghbdtn` -> `docker, привет`, leaving
+    /// questions like `docker? Ghbdtn` as `docker? Привет`), and `/` -> `.` only before an uppercase word
+    /// (`docker/ Ghbdtn` -> `docker. Привет`, leaving paths like `src/ ghbdtn` as `src/ привет`).
+    fn boundary_sign_matches(kind: BoundarySignKind, replacement: &str) -> bool {
+        let Some(first) = replacement.chars().next() else {
+            return false;
+        };
+        match kind {
+            BoundarySignKind::Comma => ks_text::ucd::islower(first),
+            BoundarySignKind::Period => ks_text::ucd::isupper(first),
+        }
+    }
+
+    /// Prepend a remembered cross-layout boundary sign and its space to `plan` when `plan` converts into the sign's
+    /// intended layout and the sign's case rule matches the converted word.
+    pub fn attach_boundary_sign(&self, pending_sign: Option<&PendingBoundarySign>, plan: &PlanRef) -> PlanRef {
+        let Some(pending) = pending_sign else {
+            return plan.clone();
+        };
+        let Some(space) = &pending.space else {
+            return plan.clone();
+        };
+        if !self.context_assists()
+            || !plan.automatic
+            || plan.mode == TYPO_PLAN_MODE
+            || !plan.head.is_empty()
+            || plan.kept_tail != 0
+            || plan.picked_tail != 0
+            || plan.source_group != pending.source_group
+            || plan.target_group != pending.target_group
+            || self.monotonic() > pending.deadline
+            || pending.window != self.focus_or_zero()
+            || plan.application != pending.application
+            || !Self::boundary_sign_matches(pending.kind, &plan.replacement)
+        {
+            return plan.clone();
+        }
+        let closing = plan.boundary.as_ref().filter(|boundary| !boundary.deferred);
+        let mut suffix: String = plan.trailing.iter().map(|stroke| stroke.character.as_str()).collect();
+        suffix.push_str(closing.map_or("", |boundary| boundary.character.as_str()));
+        let prefix_orig = format!("{}{}", pending.sign.character, space.character);
+        if !self.context_policy.stream.text.ends_with(&format!("{prefix_orig}{}{suffix}", plan.original)) {
+            return plan.clone();
+        }
+        let prefix_repl = format!("{}{}", pending.sign.character_for(plan.target_group.to::<i32>()), space.character);
+        technical_event!(
+            self.shared, "boundary_sign_converted",
+            "source_group": pending.source_group,
+            "target_group": pending.target_group,
+            "mode": plan.mode,
+        );
+        let sign = pending.sign.clone();
+        let space = space.clone();
+        plan.replaced_with(|plan| {
+            let mut strokes = Vec::with_capacity(plan.strokes.len() + 2);
+            strokes.push(sign.clone());
+            strokes.push(space.clone());
+            strokes.append(&mut plan.strokes);
+            plan.strokes = strokes;
+            if !plan.replaced.is_empty() {
+                let mut replaced = Vec::with_capacity(plan.replaced.len() + 2);
+                replaced.push(sign);
+                replaced.push(space);
+                replaced.append(&mut plan.replaced);
+                plan.replaced = replaced;
+            }
+            plan.original = format!("{prefix_orig}{}", plan.original);
+            plan.replacement = format!("{prefix_repl}{}", plan.replacement);
+            if !plan.typed.is_empty() {
+                plan.typed = format!("{prefix_orig}{}", plan.typed);
+            }
+            plan.revisit = None;
+        })
+    }
+
+    /// Convert a remembered boundary sign after a word that an early switch already converted mid-word.
+    pub fn boundary_sign_after_early(
+        &self, pending_sign: Option<&PendingBoundarySign>, strokes: &[Stroke], boundary: &Stroke, original: &str, origin: i64, current_group: i64,
+        confidence: f64, application: &str,
+    ) -> Option<PlanRef> {
+        let closing = (!boundary.deferred).then(|| boundary.clone());
+        let base = Arc::new(CorrectionPlan {
+            mode: "context_phrase",
+            context_field: self.context_field_id(),
+            typed: text_for_group(strokes, origin),
+            ..CorrectionPlan::new(strokes.to_vec(), closing, origin, current_group, original.to_owned(), original.to_owned(), confidence, application)
+        });
+        let attached = self.attach_boundary_sign(pending_sign, &base);
+        (!Arc::ptr_eq(&attached, &base)).then_some(attached)
     }
 }

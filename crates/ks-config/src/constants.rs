@@ -153,7 +153,9 @@ pub const PREVIOUS_DEFAULT_PAUSE_DELAY_SECONDS: f64 = 1.5;
 pub const FIELD_CATCH_UP_OFF: &str = "off";
 pub const DEFAULT_FIELD_CATCH_UP: &str = "300";
 /// Default of `detection.early_switch_min_length`; every fallback to the setting uses it.
-pub const DEFAULT_EARLY_SWITCH_MIN_LENGTH: i64 = 4;
+pub const DEFAULT_EARLY_SWITCH_MIN_LENGTH: i64 = 2;
+/// The minimum early-switch length schema 8 and older seeded the settings file with; such a file adopts the new default once.
+pub const PREVIOUS_DEFAULT_EARLY_SWITCH_MIN_LENGTH: i64 = 4;
 /// Default of history.limit; every fallback to the setting uses it.
 pub const DEFAULT_HISTORY_LIMIT: i64 = 200;
 /// Settings files written by schema 6 carry `early_switch: false` as the seeded default of
@@ -162,6 +164,9 @@ pub const EARLY_SWITCH_DEFAULT_SCHEMA_VERSION: i64 = 7;
 /// Settings files written by schema 7 or older carry the old pause delay as its seeded default; loading
 /// them adopts the shorter one once.
 pub const PAUSE_DELAY_DEFAULT_SCHEMA_VERSION: i64 = 8;
+/// Settings files written by schema 9 or older carry `early_switch_min_length: 4` as its seeded default; loading
+/// them adopts `2` once so a model that supports 2–3-letter prefixes runs immediately on existing installs.
+pub const EARLY_SWITCH_MIN_LENGTH_DEFAULT_SCHEMA_VERSION: i64 = 10;
 /// The hotkeys that act on the selected text, by their names under `hotkeys`. A settings file written before they
 /// existed gains them from the defaults when it is merged over them (`config::deep_merge`), so they need no schema
 /// step of their own.
@@ -336,8 +341,8 @@ mod shipped {
 use super::{
     DEFAULT_BOTH_SHIFTS_TOGGLE, DEFAULT_DOUBLE_TAP_CONVERTS, DEFAULT_CONFIDENCE_THRESHOLD, DEFAULT_CONVERT_LAST_HOTKEY, DEFAULT_CONVERT_LAST_KEY, DEFAULT_EARLY_SWITCH_MIN_LENGTH, DEFAULT_FIELD_CATCH_UP, DEFAULT_HISTORY_LIMIT,
     DEFAULT_LAYOUT_SWITCH_KEY, DEFAULT_MINIMUM_WORD_LENGTH, DEFAULT_PAUSE_DELAY_SECONDS, DEFAULT_REMOTE_KEY_INTERVAL_MS, DEFAULT_SELECTION_CASE_HOTKEY,
-    DEFAULT_SELECTION_LAYOUT_HOTKEY, DEFAULT_SELECTION_TRANSLITERATE_HOTKEY, HOTKEY_CONVERT_LAST, HOTKEY_SELECTION_CASE, HOTKEY_SELECTION_LAYOUT,
-    HOTKEY_SELECTION_TRANSLITERATE, PAUSE_DELAY_DEFAULT_SCHEMA_VERSION,
+    DEFAULT_SELECTION_LAYOUT_HOTKEY, DEFAULT_SELECTION_TRANSLITERATE_HOTKEY, EARLY_SWITCH_MIN_LENGTH_DEFAULT_SCHEMA_VERSION, HOTKEY_CONVERT_LAST, HOTKEY_SELECTION_CASE, HOTKEY_SELECTION_LAYOUT,
+    HOTKEY_SELECTION_TRANSLITERATE,
 };
 use serde_json::{json, Map, Value};
 use std::sync::LazyLock;
@@ -345,7 +350,7 @@ use std::sync::LazyLock;
 /// The shipped settings; the persisted file is seeded from it and merged over it. Key order is the file's order.
 pub static DEFAULT_SETTINGS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
     let value = json!({
-        "schema_version": PAUSE_DELAY_DEFAULT_SCHEMA_VERSION,
+        "schema_version": EARLY_SWITCH_MIN_LENGTH_DEFAULT_SCHEMA_VERSION,
         "enabled": true,
         "general": {
             "start_hidden": true,

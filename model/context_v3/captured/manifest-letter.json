@@ -1,0 +1,205 @@
+{
+ "schema_version": 2,
+ "columns": [
+  "count",
+  "original",
+  "alternative",
+  "source_group",
+  "trigger",
+  "baseline_convert",
+  "source_known",
+  "target_known",
+  "score_delta",
+  "literal_tail",
+  "boundary_text",
+  "after_origin",
+  "before_origin",
+  "source_typo",
+  "target_typo",
+  "source_opening",
+  "target_opening",
+  "inside",
+  "before",
+  "after",
+  "role",
+  "label"
+ ],
+ "sources": [
+  {
+   "file": "so-letter-russian-train.jsonl.xz",
+   "weight": 1.0,
+   "license": "CC BY-SA 4.0 (ru.stackoverflow.com texts: CC BY-SA 2.5, 3.0 or 4.0 by publication date)",
+   "origin": "ru.stackoverflow.com questions, answers and comments (so-train / so-dev of research-2026-09-29, every developer-chat question left out; dev split takes the half whose letter-dev-holdout SHA-256 begins with 0..7)",
+   "typing": "Stratified Russian one-letter words after Latin and versioned Latin tokens (train)",
+   "strata": {
+    "ver_next_lat": {
+     "available": 1328,
+     "kept": 1328
+    },
+    "ver_next_ru": {
+     "available": 2520,
+     "kept": 1500
+    },
+    "lat_ver_lat": {
+     "available": 361,
+     "kept": 361
+    },
+    "rare_next_lat": {
+     "available": 16492,
+     "kept": 2000
+    },
+    "rare_next_ru": {
+     "available": 74014,
+     "kept": 1000
+    },
+    "oov_next_lat": {
+     "available": 20217,
+     "kept": 2000
+    },
+    "freq_next_lat": {
+     "available": 69058,
+     "kept": 1500
+    },
+    "start_next_lat": {
+     "available": 7568,
+     "kept": 2000
+    },
+    "start_next_ru": {
+     "available": 12461,
+     "kept": 800
+    }
+   },
+   "sha256": "bc0b1f3b0a3bf62bf803a2ed02883cd226da5eaea28768fd823274b4f3e076c2",
+   "rows": 66668,
+   "unique": 65798
+  },
+  {
+   "file": "so-letter-latin-train.jsonl.xz",
+   "weight": 1.0,
+   "license": "CC BY-SA 4.0 (ru.stackoverflow.com texts: CC BY-SA 2.5, 3.0 or 4.0 by publication date)",
+   "origin": "ru.stackoverflow.com questions, answers and comments (so-train / so-dev of research-2026-09-29, every developer-chat question left out; dev split takes the half whose letter-dev-holdout SHA-256 begins with 0..7)",
+   "typing": "Stratified intentional Latin one-letter tokens (upper, a/i, non-trusted lower, comma/code) (train)",
+   "strata": {
+    "upper": {
+     "available": 2501,
+     "kept": 2501
+    },
+    "en_ai": {
+     "available": 5714,
+     "kept": 2000
+    },
+    "other_lower": {
+     "available": 2814,
+     "kept": 1500
+    },
+    "comma_or_code": {
+     "available": 559,
+     "kept": 559
+    }
+   },
+   "sha256": "e24b70f34cc81c399c7e5d3611916d68b18180aec78b73e1f8f099aeb4ea6ba6",
+   "rows": 21343,
+   "unique": 20455
+  },
+  {
+   "file": "code-letter-train.jsonl.xz",
+   "weight": 1.0,
+   "license": "CC BY-SA 4.0 (ru.stackoverflow.com texts: CC BY-SA 2.5, 3.0 or 4.0 by publication date)",
+   "origin": "ru.stackoverflow.com fenced code blocks (code-train / code-dev of research-2026-09-29)",
+   "typing": "Code-block one-letter Latin identifiers after Latin and numeric tokens (train)",
+   "available": 120951,
+   "kept": 1500,
+   "sha256": "050135b90ff24746eab330d5ee2cbc56f4058cc99bf6ad1eeeca0333aacdfb71",
+   "rows": 4500,
+   "unique": 2833
+  },
+  {
+   "file": "so-letter-russian-dev.jsonl.xz",
+   "weight": 1.0,
+   "license": "CC BY-SA 4.0 (ru.stackoverflow.com texts: CC BY-SA 2.5, 3.0 or 4.0 by publication date)",
+   "origin": "ru.stackoverflow.com questions, answers and comments (so-train / so-dev of research-2026-09-29, every developer-chat question left out; dev split takes the half whose letter-dev-holdout SHA-256 begins with 0..7)",
+   "typing": "Stratified Russian one-letter words after Latin and versioned Latin tokens (dev)",
+   "strata": {
+    "ver_next_lat": {
+     "available": 97,
+     "kept": 97
+    },
+    "ver_next_ru": {
+     "available": 175,
+     "kept": 175
+    },
+    "lat_ver_lat": {
+     "available": 15,
+     "kept": 15
+    },
+    "rare_next_lat": {
+     "available": 1057,
+     "kept": 300
+    },
+    "rare_next_ru": {
+     "available": 4682,
+     "kept": 150
+    },
+    "oov_next_lat": {
+     "available": 1347,
+     "kept": 300
+    },
+    "freq_next_lat": {
+     "available": 4493,
+     "kept": 250
+    },
+    "start_next_lat": {
+     "available": 477,
+     "kept": 300
+    },
+    "start_next_ru": {
+     "available": 771,
+     "kept": 150
+    }
+   },
+   "sha256": "f4b905edebe472ff01f8c373b159e816febc8b6765591f5ce87c5d09dfc52cbc",
+   "rows": 8777,
+   "unique": 8737
+  },
+  {
+   "file": "so-letter-latin-dev.jsonl.xz",
+   "weight": 1.0,
+   "license": "CC BY-SA 4.0 (ru.stackoverflow.com texts: CC BY-SA 2.5, 3.0 or 4.0 by publication date)",
+   "origin": "ru.stackoverflow.com questions, answers and comments (so-train / so-dev of research-2026-09-29, every developer-chat question left out; dev split takes the half whose letter-dev-holdout SHA-256 begins with 0..7)",
+   "typing": "Stratified intentional Latin one-letter tokens (upper, a/i, non-trusted lower, comma/code) (dev)",
+   "strata": {
+    "upper": {
+     "available": 162,
+     "kept": 162
+    },
+    "en_ai": {
+     "available": 392,
+     "kept": 300
+    },
+    "other_lower": {
+     "available": 198,
+     "kept": 198
+    },
+    "comma_or_code": {
+     "available": 44,
+     "kept": 44
+    }
+   },
+   "sha256": "a84f5e7f50d5c898241ab779d3d69c3f8dc7cf4f3cd26b5a7c23c95d4dbe7a41",
+   "rows": 2239,
+   "unique": 2209
+  },
+  {
+   "file": "code-letter-dev.jsonl.xz",
+   "weight": 1.0,
+   "license": "CC BY-SA 4.0 (ru.stackoverflow.com texts: CC BY-SA 2.5, 3.0 or 4.0 by publication date)",
+   "origin": "ru.stackoverflow.com fenced code blocks (code-train / code-dev of research-2026-09-29)",
+   "typing": "Code-block one-letter Latin identifiers after Latin and numeric tokens (dev)",
+   "available": 15420,
+   "kept": 250,
+   "sha256": "d3f80034f81b79ce9ad68ad8b05ca53253d9207710fbe488d90eff1ceaa70aea",
+   "rows": 750,
+   "unique": 595
+  }
+ ]
+}

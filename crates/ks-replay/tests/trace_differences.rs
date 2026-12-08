@@ -148,11 +148,14 @@ fn cases() -> Vec<(&'static str, Value, &'static str, &'static str)> {
         // compared whole, and the defaults it names are the Python's.
         ("settings-newer", with(&|trace| {
             let defaults = Value::Object(default_settings(None));
-            for path in SETTINGS_SINCE_PYTHON {
+            for path in SETTINGS_SINCE_PYTHON.iter().copied().chain(["detection.early_switch_min_length"]) {
                 let (table, name) = path.split_once('.').expect("a setting of a table");
                 trace["settings"][table][name] = defaults[table][name].clone();
             }
-        }), "differed", "log: engine_initialized.settings.defaults_sha256"),
+            if let (Some(settings), Some(version)) = (trace.get_mut("settings").and_then(|value| value.as_object_mut()), defaults.get("schema_version")) {
+                settings.insert("schema_version".into(), version.clone());
+            }
+        }), "differed", "log: engine_initialized.settings.defaults_schema"),
         ("engine-not-built", with(&|trace| trace["files"]["learning"] = json!(r#"{"rules": {"²:word": {"target_group": 1, "confirmations": 5}}}"#)), "differed", "panic: the engine was not built"),
         ("panic", steps(json!([{"k": "policy", "n": "model", "a": [], "io": [], "c": clock, "o": {}}])), "differed", "panic: index out of bounds"),
         ("step-kind", steps(json!([{"k": "strange", "n": "x", "a": [], "io": [], "c": clock, "o": {}}])), "not_run", "step kind strange"),

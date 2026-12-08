@@ -19,7 +19,7 @@ use crate::constants::{
     MAX_CONTEXT_TERM_FREQUENCY_BYTES, MAX_CONTEXT_WEIGHT_MAGNITUDE, MAX_DOUBLE_CAPITALS_FREQUENCY_BYTES, MIN_CONTEXT_CONVERSION_THRESHOLD, RESUME_FEATURE_PREFIX,
     SHORT_FEATURE_PREFIX, UPPER_FEATURE_PREFIX, VARIABLE_FEATURE_PREFIX,
 };
-use crate::context_action_features::{extract_action_features_with, FeatureMap};
+use crate::context_action_features::{extract_action_features_with_letter_mode, letter_question, letter_question_legacy, resume_question_for, FeatureMap};
 use crate::flat_table::{load_artifact, load_term_frequency, CountTable, CountTables, WeightSpec, WeightTable, ACTION_COUNT};
 use ks_lang::tables::{WordList, WordTable};
 use ks_lang::{py_sum, LanguageModel, LoadError, WordScore};
@@ -628,6 +628,9 @@ pub struct ContextModel {
     /// Whether the single-letter head has weights here: its class is the one place a verdict on a letter is the
     /// model's own opinion (`context_policy`).
     pub answers_letters: bool,
+    /// Whether the single-letter head uses the compact v92+ schema (`letter|bias:o:...`, no copy of shared features);
+    /// false for earlier context-v3 artifacts whose `letter|` head copies shared features and uses `previous_word`/`next_word`.
+    pub compact_letter_head: bool,
     /// Whether the variable head has weights here: a letter after a word of Cyrillic letters is its class.
     pub answers_variables: bool,
     /// Whether the letters-and-digits head has weights here: a token of letters and digits in both readings is its class.
@@ -661,12 +664,14 @@ impl ContextModel {
             answers(CYRLETTER_FEATURE_PREFIX),
             answers(DIGIT_DOT_FEATURE_PREFIX),
         );
+        let compact_letter_head = weights.has_prefix("letter|bias:o:");
         ContextModel {
             weights,
             version: version.to_string(),
             conversion_threshold,
             feature_version: CONTEXT_ACTION_FEATURE_VERSION.to::<i64>(),
             answers_letters: flags.0,
+            compact_letter_head,
             answers_variables: flags.1,
             answers_alnum: flags.2,
             answers_resume: flags.3,
@@ -826,6 +831,22 @@ impl ContextModel {
         ContextPrediction { action, probability: probabilities[selected], probabilities, model_version: self.version.clone(), supported: self.supports_features(&features) }
     }
 
+    /// Whether this model's single-letter head covers `(original, alternative, before)`.
+    #[must_use]
+    pub fn asks_letter(&self, original: &str, alternative: &str, before: &str) -> bool {
+        if self.compact_letter_head {
+            letter_question(original, alternative, before)
+        } else {
+            letter_question_legacy(original, alternative, before)
+        }
+    }
+
+    /// Whether this model's resume head covers `(original, alternative, before, after, origin)`.
+    #[must_use]
+    pub fn asks_resume(&self, original: &str, alternative: &str, before: &str, after: &str, origin: AfterOrigin) -> bool {
+        resume_question_for(original, alternative, before, after, origin, self.compact_letter_head)
+    }
+
     #[must_use]
     pub fn predict(&self, item: &ContextEvidence) -> ContextPrediction {
         if let Some(answer) = &self.answer {
@@ -835,7 +856,7 @@ impl ContextModel {
             return self.predict_baseline(item);
         }
         let text_field = ACTION_FEATURE_CHARACTER_TEXT_FIELD_INDEX;
-        let Ok((scores, supported)) = extract_action_features_with(item, &self.tables, |features| {
+        let Ok((scores, supported)) = extract_action_features_with_letter_mode(item, &self.tables, self.compact_letter_head, |features| {
             let mut scores = [0.0_f64; ACTION_COUNT];
             let mut signs_only = false;
             let mut saw_lettered = [false; 2];

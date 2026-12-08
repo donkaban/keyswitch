@@ -5,8 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The artifact of the pair the traces were recorded with (`engine_initialized.context_model_status`).
-const RECORDED_PAIR: &str = "model/context_v3/frozen-base-48a863e75bb6.json";
+/// The artifacts of the pair the traces were recorded with (`engine_initialized.context_model_status`, `prefix_decision.model_version`).
+const RECORDED_CONTEXT: &str = "model/context_v3/frozen-base-48a863e75bb6.json";
+const RECORDED_PREFIX: &str = "model/prefix_v2/frozen-base-bf3dc28f8567.json";
 
 /// The tree, made once a test program: links to the workspace's files, and the recorded pair as the installed one. The
 /// trace tool finds it by `KS_REPLAY_TREE`.
@@ -18,14 +19,20 @@ pub(crate) fn tree() -> PathBuf {
         let _ = std::fs::remove_dir_all(&tree);
         std::fs::create_dir_all(tree.join("resources/models")).expect("a folder");
         let link = |from: PathBuf, to: PathBuf| std::os::unix::fs::symlink(from, to).expect("a link");
-        for (from, to, kept) in [("", "", "resources"), ("resources", "resources", "models"), ("resources/models", "resources/models", "context_policy_v1.json")] {
+        for (from, to, kept) in [
+            ("", "", &["resources"][..]),
+            ("resources", "resources", &["models"][..]),
+            ("resources/models", "resources/models", &["context_policy_v1.json", "prefix_policy_v1.json"][..]),
+        ] {
             for entry in std::fs::read_dir(workspace.join(from)).expect("a folder of the workspace").flatten() {
-                if entry.file_name() != kept {
-                    link(entry.path(), tree.join(to).join(entry.file_name()));
+                let name = entry.file_name();
+                if !kept.iter().any(|skip| name == *skip) {
+                    link(entry.path(), tree.join(to).join(name));
                 }
             }
         }
-        link(workspace.join(RECORDED_PAIR), tree.join("resources/models/context_policy_v1.json"));
+        link(workspace.join(RECORDED_CONTEXT), tree.join("resources/models/context_policy_v1.json"));
+        link(workspace.join(RECORDED_PREFIX), tree.join("resources/models/prefix_policy_v1.json"));
         tree
     })
     .clone()

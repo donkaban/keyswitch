@@ -14,10 +14,10 @@
 
 use crate::config::{ChangeCallback, SettingsStore, lock, set_aside_unreadable};
 use crate::constants::{
-    DEFAULT_CONVERT_LAST_HOTKEY, DEFAULT_HISTORY_LIMIT, DEFAULT_PAUSE_DELAY_SECONDS, DEFAULT_SETTINGS, EARLY_SWITCH_DEFAULT_SCHEMA_VERSION,
-    HOTKEY_CONVERT_LAST, LOGGED_SETTING_VALUE_MAX_CHARACTERS, MACOS_CONVERT_HOTKEY_SCHEMA_VERSION, MACOS_HOTKEY_DEFAULTS,
-    PAUSE_DELAY_DEFAULT_SCHEMA_VERSION, PREVIOUS_DEFAULT_PAUSE_DELAY_SECONDS, SETTINGS_SINCE_PYTHON, SettingChange, USER_DATA_JSON_INDENT,
-    for_each_setting,
+    DEFAULT_CONVERT_LAST_HOTKEY, DEFAULT_EARLY_SWITCH_MIN_LENGTH, DEFAULT_HISTORY_LIMIT, DEFAULT_PAUSE_DELAY_SECONDS, DEFAULT_SETTINGS,
+    EARLY_SWITCH_DEFAULT_SCHEMA_VERSION, EARLY_SWITCH_MIN_LENGTH_DEFAULT_SCHEMA_VERSION, HOTKEY_CONVERT_LAST, LOGGED_SETTING_VALUE_MAX_CHARACTERS,
+    MACOS_CONVERT_HOTKEY_SCHEMA_VERSION, MACOS_HOTKEY_DEFAULTS, PAUSE_DELAY_DEFAULT_SCHEMA_VERSION, PREVIOUS_DEFAULT_EARLY_SWITCH_MIN_LENGTH,
+    PREVIOUS_DEFAULT_PAUSE_DELAY_SECONDS, SETTINGS_SINCE_PYTHON, SettingChange, USER_DATA_JSON_INDENT, for_each_setting,
 };
 use crate::indicator::INDICATOR_STYLES;
 use crate::pycompat::{ReadError, create_parent, read_text, with_suffix, write_text};
@@ -61,7 +61,8 @@ pub fn default_settings(platform: Option<&str>) -> SettingsData {
         for (name, value) in MACOS_HOTKEY_DEFAULTS {
             hotkeys.insert(name.to_string(), Value::String(value.to_string()));
         }
-        defaults.insert("schema_version".into(), Value::from(MACOS_CONVERT_HOTKEY_SCHEMA_VERSION));
+        let current = schema_of(&defaults);
+        defaults.insert("schema_version".into(), Value::from(current.max(MACOS_CONVERT_HOTKEY_SCHEMA_VERSION)));
     }
     defaults
 }
@@ -475,21 +476,26 @@ impl SettingsStore {
             return;
         }
         let detection = loaded.get("detection").and_then(Value::as_object);
-        if version < PAUSE_DELAY_DEFAULT_SCHEMA_VERSION
-            && let (Some(detection), Some(Value::Object(current))) = (detection, data.get_mut("detection"))
-        {
+        if let (Some(detection), Some(Value::Object(current))) = (detection, data.get_mut("detection")) {
             if version < EARLY_SWITCH_DEFAULT_SCHEMA_VERSION && detection.get("early_switch") == Some(&Value::Bool(false)) {
                 current.insert("early_switch".into(), Value::Bool(true));
             }
-            let previous = Number::from_f64(PREVIOUS_DEFAULT_PAUSE_DELAY_SECONDS).map(Value::Number);
-            if let (Some(stored), Some(previous)) = (detection.get("pause_delay_seconds"), previous)
-                && py_eq(stored, &previous)
-            {
-                let default = Number::from_f64(DEFAULT_PAUSE_DELAY_SECONDS).map(Value::Number);
-                current.insert("pause_delay_seconds".into(), default.unwrap_or(Value::Null));
+            if version < PAUSE_DELAY_DEFAULT_SCHEMA_VERSION {
+                let previous = Number::from_f64(PREVIOUS_DEFAULT_PAUSE_DELAY_SECONDS).map(Value::Number);
+                if let (Some(stored), Some(previous)) = (detection.get("pause_delay_seconds"), previous)
+                    && py_eq(stored, &previous)
+                {
+                    let default = Number::from_f64(DEFAULT_PAUSE_DELAY_SECONDS).map(Value::Number);
+                    current.insert("pause_delay_seconds".into(), default.unwrap_or(Value::Null));
+                }
+            }
+            let previous_min = PREVIOUS_DEFAULT_EARLY_SWITCH_MIN_LENGTH.into();
+            if detection.get("early_switch_min_length").is_some_and(|stored| py_eq(stored, &previous_min)) {
+                current.insert("early_switch_min_length".into(), DEFAULT_EARLY_SWITCH_MIN_LENGTH.into());
             }
         }
-        let seeded = loaded.get("hotkeys").and_then(|hotkeys| hotkeys.get(HOTKEY_CONVERT_LAST)).and_then(Value::as_str) == Some(DEFAULT_CONVERT_LAST_HOTKEY);
+        let seeded = version < MACOS_CONVERT_HOTKEY_SCHEMA_VERSION
+            && loaded.get("hotkeys").and_then(|hotkeys| hotkeys.get(HOTKEY_CONVERT_LAST)).and_then(Value::as_str) == Some(DEFAULT_CONVERT_LAST_HOTKEY);
         if seeded {
             let hotkeys = data.get_mut("hotkeys").and_then(Value::as_object_mut).expect("a table of hotkeys merged over the defaults' table");
             hotkeys.insert(HOTKEY_CONVERT_LAST.into(), defaults["hotkeys"][HOTKEY_CONVERT_LAST].clone());
@@ -667,6 +673,14 @@ pub fn without_settings_since_python(settings: &SettingsData) -> SettingsData {
             // table must keep the Python's order.
             map.shift_remove(name);
         }
+    }
+    if kept.get("schema_version").and_then(as_py_int) == Some(EARLY_SWITCH_MIN_LENGTH_DEFAULT_SCHEMA_VERSION) {
+        kept.insert("schema_version".into(), PAUSE_DELAY_DEFAULT_SCHEMA_VERSION.into());
+    }
+    if let Some(detection) = kept.get_mut("detection").and_then(|table| table.as_object_mut())
+        && detection.get("early_switch_min_length").and_then(as_py_int) == Some(DEFAULT_EARLY_SWITCH_MIN_LENGTH)
+    {
+        detection.insert("early_switch_min_length".into(), PREVIOUS_DEFAULT_EARLY_SWITCH_MIN_LENGTH.into());
     }
     kept
 }
@@ -944,8 +958,8 @@ mod tests {
         let linux = default_settings(Some("linux"));
         assert_eq!(mac["hotkeys"]["selection_layout"], json!("Ctrl+Alt+L"));
         assert_eq!(linux["hotkeys"]["selection_layout"], json!("Shift+Pause"));
-        assert_eq!((mac["hotkeys"]["convert_last"].clone(), mac["schema_version"].clone()), (json!("Ctrl+Alt+K"), json!(9)));
-        assert_eq!((linux["hotkeys"]["convert_last"].clone(), linux["schema_version"].clone()), (json!("Pause"), json!(8)));
+        assert_eq!((mac["hotkeys"]["convert_last"].clone(), mac["schema_version"].clone()), (json!("Ctrl+Alt+K"), json!(10)));
+        assert_eq!((linux["hotkeys"]["convert_last"].clone(), linux["schema_version"].clone()), (json!("Pause"), json!(10)));
     }
 
     /// What `load` makes of `file` with the defaults of `platform`.
@@ -961,22 +975,29 @@ mod tests {
     fn the_macos_conversion_hotkey_takes_the_place_of_pause_once() {
         let seeded = json!({"schema_version": 8, "hotkeys": {"convert_last": "Pause"}, "detection": {"pause_delay_seconds": 1.5}});
         let mac = loaded_on("darwin", &seeded);
-        assert_eq!((mac["hotkeys"]["convert_last"].clone(), mac["schema_version"].clone()), (json!("Ctrl+Alt+K"), json!(9)));
+        assert_eq!((mac["hotkeys"]["convert_last"].clone(), mac["schema_version"].clone()), (json!("Ctrl+Alt+K"), json!(10)));
         // A schema-8 file took the shorter pause already: its value is the user's.
         assert_eq!(mac["detection"]["pause_delay_seconds"], json!(1.5));
-        // Elsewhere Pause is the default, and the schema stays.
+        // Elsewhere Pause stays the default while schema adopts 10 (early_switch_min_length 4 -> 2).
         let linux = loaded_on("linux", &seeded);
-        assert_eq!((linux["hotkeys"]["convert_last"].clone(), linux["schema_version"].clone()), (json!("Pause"), json!(8)));
-        // A key the user chose stays, and so does Pause chosen again after the step.
+        assert_eq!((linux["hotkeys"]["convert_last"].clone(), linux["schema_version"].clone()), (json!("Pause"), json!(10)));
+        // A key the user chose stays, and so does Pause chosen again after the macOS step (schema 9 -> 10).
         let chosen = loaded_on("darwin", &json!({"schema_version": 8, "hotkeys": {"convert_last": "Ctrl+Alt+J"}}));
-        assert_eq!((chosen["hotkeys"]["convert_last"].clone(), chosen["schema_version"].clone()), (json!("Ctrl+Alt+J"), json!(9)));
+        assert_eq!((chosen["hotkeys"]["convert_last"].clone(), chosen["schema_version"].clone()), (json!("Ctrl+Alt+J"), json!(10)));
         let again = loaded_on("darwin", &json!({"schema_version": 9, "hotkeys": {"convert_last": "Pause"}}));
-        assert_eq!(again["hotkeys"]["convert_last"], json!("Pause"));
+        assert_eq!((again["hotkeys"]["convert_last"].clone(), again["schema_version"].clone()), (json!("Pause"), json!(10)));
+        // Seeded early_switch_min_length 4 migrates to 2 once; custom values stay untouched.
+        let migrated_min = loaded_on("linux", &json!({"schema_version": 8, "detection": {"early_switch_min_length": 4}}));
+        assert_eq!(migrated_min["detection"]["early_switch_min_length"], json!(2));
+        let custom_min = loaded_on("linux", &json!({"schema_version": 8, "detection": {"early_switch_min_length": 5}}));
+        assert_eq!(custom_min["detection"]["early_switch_min_length"], json!(5));
+        let chosen_four = loaded_on("linux", &json!({"schema_version": 10, "detection": {"early_switch_min_length": 4}}));
+        assert_eq!(chosen_four["detection"]["early_switch_min_length"], json!(4));
         // An older Mac file takes both steps; one with no hotkeys, or another value there, keeps the rest.
         let old = loaded_on("darwin", &json!({"schema_version": 6, "hotkeys": {"convert_last": "Pause"}, "detection": {"early_switch": false}}));
         assert_eq!((old["hotkeys"]["convert_last"].clone(), old["detection"]["early_switch"].clone()), (json!("Ctrl+Alt+K"), json!(true)));
         let bare = loaded_on("darwin", &json!({"schema_version": 8}));
-        assert_eq!((bare["hotkeys"]["convert_last"].clone(), bare["schema_version"].clone()), (json!("Ctrl+Alt+K"), json!(9)));
+        assert_eq!((bare["hotkeys"]["convert_last"].clone(), bare["schema_version"].clone()), (json!("Ctrl+Alt+K"), json!(10)));
         let odd = loaded_on("darwin", &json!({"schema_version": 8, "hotkeys": {"convert_last": 5}}));
         assert_eq!(odd["hotkeys"]["convert_last"], json!(5));
     }
@@ -1171,9 +1192,11 @@ mod tests {
         // The hash the traces of the Python's engine name its defaults by.
         assert_eq!(defaults_sha256(&python), "bb6151bb4466c9d4f0e156483a52bf40135d7bdd01b62ae115553caf66ecfe9f");
         assert_ne!(defaults_sha256(&defaults), defaults_sha256(&python));
-        // A table without the parent of such a setting loses nothing.
+        // A table without the parent of such a setting loses nothing, and non-default schema/min-length values stay intact.
         let bare = json!({"enabled": true}).as_object().cloned().unwrap();
         assert_eq!(without_settings_since_python(&bare), bare);
+        let custom = json!({"schema_version": 9, "detection": {"early_switch_min_length": 5}}).as_object().cloned().unwrap();
+        assert_eq!(without_settings_since_python(&custom), custom);
     }
 
     #[test]

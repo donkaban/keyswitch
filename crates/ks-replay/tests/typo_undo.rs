@@ -405,3 +405,505 @@ fn pause_past_the_spaces_after_a_typo_correction_puts_the_word_back() {
     bundle.give_back(session);
     bundle.clean();
 }
+
+/// Type physical US-layout keys in whatever layout is currently active in the backend,
+/// so an early switch mid-word keeps typing subsequent keys in the new layout just like a real keyboard.
+fn type_us_keys(session: &mut Session, english_keys: &str) {
+    for english in english_keys.chars() {
+        let key = KEYS.iter().find(|key| key.characters[0] == english).expect("a key of the US layout");
+        let group = session.backend.group();
+        let strings = key.strings();
+        session.tap(KeyEvent {
+            pressed: true,
+            keycode: key.keycode,
+            key_name: english.to_string(),
+            character: strings[usize::try_from(group).expect("a layout of the two")].clone(),
+            characters: strings,
+            group,
+            state: if key.shift { SHIFT_MASK } else { 0 },
+            ..KeyEvent::default()
+        });
+    }
+}
+
+/// Cross-layout punctuation between an English word and converted Russian text:
+/// `?` (`Shift+/` in US -> `,` in RU) converts only before a lowercase Russian word,
+/// and `/` (`/` in US -> `.` in RU) converts only before an uppercase Russian word.
+#[test]
+fn cross_layout_punctuation_after_english_word_converts_with_following_russian_word() {
+    let mut bundle = Bundle::load(None);
+    for early in [true, false] {
+        // `docker? ghbdtn ` -> `docker, привет `
+        let mut session = bundle.session("app", 0, Vec::new());
+        session.core.settings.set("detection.early_switch", early.into(), false).expect("in memory");
+        type_us_keys(&mut session, "docker? ghbdtn ");
+        session.idle(1.0);
+        assert_eq!(shown(&session), "docker, привет ", "early={early}: ? + lowercase RU");
+        // Undo / Pause right after reverts to `docker? ghbdtn `.
+        undo(&mut session);
+        assert_eq!(shown(&session), "docker? ghbdtn ", "early={early}: undo restores ? ghbdtn ");
+        bundle.give_back(session);
+
+        // `docker/ Ghbdtn ` -> `docker. Привет `
+        let mut session = bundle.session("app", 0, Vec::new());
+        session.core.settings.set("detection.early_switch", early.into(), false).expect("in memory");
+        type_us_keys(&mut session, "docker/ Ghbdtn ");
+        session.idle(1.0);
+        assert_eq!(shown(&session), "docker. Привет ", "early={early}: / + uppercase RU");
+        bundle.give_back(session);
+
+        // `docker? tot gjnjv ` -> `docker, еще потом ` (waiting word before converted Russian word)
+        let mut session = bundle.session("app", 0, Vec::new());
+        session.core.settings.set("detection.early_switch", early.into(), false).expect("in memory");
+        type_us_keys(&mut session, "docker? tot gjnjv ");
+        session.idle(1.0);
+        assert_eq!(shown(&session), "docker, еще потом ", "early={early}: ? kept across waiting word");
+        bundle.give_back(session);
+
+        // Guards that MUST stay untouched:
+        // 1. Uppercase after `?` stays a question (`docker? Ghbdtn ` -> `docker? Привет `).
+        let mut session = bundle.session("app", 0, Vec::new());
+        session.core.settings.set("detection.early_switch", early.into(), false).expect("in memory");
+        type_us_keys(&mut session, "docker? Ghbdtn ");
+        session.idle(1.0);
+        assert_eq!(shown(&session), "docker? Привет ", "early={early}: ? + uppercase stays question");
+        bundle.give_back(session);
+
+        // 2. Lowercase after `/` stays a path (`src/ ghbdtn ` -> `src/ привет `).
+        let mut session = bundle.session("app", 0, Vec::new());
+        session.core.settings.set("detection.early_switch", early.into(), false).expect("in memory");
+        type_us_keys(&mut session, "src/ ghbdtn ");
+        session.idle(1.0);
+        assert_eq!(shown(&session), "src/ привет ", "early={early}: / + lowercase stays path");
+        bundle.give_back(session);
+
+        // 3. URL or multi-segment path stays untouched (`https://site.com/ Ghbdtn `, `a/b/ Ghbdtn `).
+        let mut session = bundle.session("app", 0, Vec::new());
+        session.core.settings.set("detection.early_switch", early.into(), false).expect("in memory");
+        type_us_keys(&mut session, "https://site.com/ Ghbdtn ");
+        session.idle(1.0);
+        assert_eq!(shown(&session), "https://site.com/ Привет ", "early={early}: URL slash untouched");
+        bundle.give_back(session);
+
+        let mut session = bundle.session("app", 0, Vec::new());
+        session.core.settings.set("detection.early_switch", early.into(), false).expect("in memory");
+        type_us_keys(&mut session, "src/main/ Ghbdtn ");
+        session.idle(1.0);
+        assert_eq!(shown(&session), "src/main/ Привет ", "early={early}: multi-segment path untouched");
+        bundle.give_back(session);
+    }
+
+    // Manual switch to EN to type `docker? `, then forgetting to switch back (`ghbdtn `): still fixes `?` -> `,`.
+    let mut session = bundle.session("app", 1, Vec::new());
+    type_text(&mut session, "поставил ");
+    session.select_layout(0);
+    type_us_keys(&mut session, "docker? ghbdtn ");
+    session.idle(1.0);
+    assert_eq!(shown(&session), "поставил docker, привет ", "manual EN switch before docker? ghbdtn ");
+    bundle.give_back(session);
+
+    // Manual switch to RU after an intentional question (`docker? ` + switch to RU + `да `): stays `?`.
+    let mut session = bundle.session("app", 0, Vec::new());
+    type_us_keys(&mut session, "docker? ");
+    session.select_layout(1);
+    type_text(&mut session, "да ");
+    session.idle(1.0);
+    assert_eq!(shown(&session), "docker? да ", "manual RU switch keeps real question mark");
+    bundle.give_back(session);
+
+    // An unconverted wrong-layout token (`ghbdtn?`, kept by an exclusion) is not an English word:
+    // its `?` must stay untouched even when the next word converts.
+    let mut session = bundle.session("app", 0, Vec::new());
+    session.core.settings.write(ks_config::constants::DETECTION_EARLY_SWITCH, false, false).expect("in memory");
+    session.core.settings.write(ks_config::constants::EXCLUSIONS_WORDS, vec!["ghbdtn".to_owned()], false).expect("in memory");
+    type_us_keys(&mut session, "ghbdtn? ytpyfrjvsq ");
+    session.idle(1.0);
+    assert_eq!(shown(&session), "ghbdtn? незнакомый ", "unconverted wrong-layout token keeps its ?");
+    bundle.give_back(session);
+    bundle.clean();
+}
+
+/// Short Russian transpositions (`ен` -> `не`, `тчо` -> `что`, `елси` -> `если`, `блыо` -> `было`, `андо` -> `надо`),
+/// strict 4-letter missing-letter typos (`бдут` -> `будут`, `тгда` -> `тогда`), and shifted-space typos
+/// (`ест ьвремя` -> `есть время`, `естьв ремя` -> `есть время`).
+#[test]
+fn short_russian_typos_and_shifted_spaces_are_corrected_and_reversible() {
+    let mut bundle = Bundle::load(None);
+    let mut session = russian(&mut bundle);
+    // Teach keys for 4-letter insertions (`у`, `о`).
+    type_text(&mut session, "утро ");
+    session.idle(1.0);
+
+    for (typed, expected) in [
+        ("ен ", "не "),
+        ("тчо ", "что "),
+        ("елси ", "если "),
+        ("меян ", "меня "),
+        ("блыо ", "было "),
+        ("андо ", "надо "),
+        ("веьс ", "весь "),
+        ("рза ", "раз "),
+        ("нме ", "мне "),
+        ("иил ", "или "),
+        ("итди ", "идти "),
+    ] {
+        let before = shown(&session);
+        type_text(&mut session, typed);
+        session.idle(1.0);
+        assert_eq!(shown(&session), format!("{before}{expected}"), "short typo {typed:?}");
+    }
+
+    // Preserved short words and mid-sentence capitals stay untouched.
+    for kept in ["чот ", "ил ", "ан ", "вто ", "ярд ", "особ ", "окда ", "Андо "] {
+        let before = shown(&session);
+        type_text(&mut session, kept);
+        session.idle(1.0);
+        assert_eq!(shown(&session), format!("{before}{kept}"), "preserved short word {kept:?}");
+    }
+    bundle.give_back(session);
+
+    // Shifted space right (`ест ьвремя` -> `есть время`), capitalized (`Ест ьвремя` -> `Есть время`),
+    // single-letter prefix (`н езнаю` -> `не знаю`), and shifted space left (`естьв ремя` -> `есть время`).
+    for (typed, expected) in [
+        ("ест ьвремя ", "есть время "),
+        ("Ест ьвремя ", "Есть время "),
+        ("не твремени ", "нет времени "),
+        ("естьв ремя ", "есть время "),
+        ("надоп отом ", "надо потом "),
+        ("привет Алексей ", "привет Алексей "),
+    ] {
+        let mut session = russian(&mut bundle);
+        type_text(&mut session, typed);
+        session.idle(1.0);
+        assert_eq!(shown(&session), format!("он {expected}"), "shifted space {typed:?}");
+        bundle.give_back(session);
+    }
+
+    // Undo after shifted-space correction puts the original pair back and remembers it in personal words.
+    let mut session = russian(&mut bundle);
+    type_text(&mut session, "ест ьвремя ");
+    session.idle(0.2);
+    assert_eq!(shown(&session), "он есть время ");
+    undo(&mut session);
+    assert_eq!(shown(&session), "он ест ьвремя ", "undo restores shifted space");
+    assert!(session.core.personal.contains("ест ьвремя"));
+    type_text(&mut session, "ест ьвремя ");
+    session.idle(1.0);
+    assert_eq!(shown(&session), "он ест ьвремя ест ьвремя ", "undone pair is not corrected again");
+    bundle.give_back(session);
+
+    // Undo after `ен` -> `не` restores `ен` and remembers it in personal words.
+    let mut session = russian(&mut bundle);
+    type_text(&mut session, "ен ");
+    session.idle(0.2);
+    assert_eq!(shown(&session), "он не ");
+    undo(&mut session);
+    assert_eq!(shown(&session), "он ен ");
+    assert!(session.core.personal.contains("ен"));
+    bundle.give_back(session);
+    bundle.clean();
+}
+
+/// Every guard of cross-layout boundary signs, short Russian typo exclusion checks, and shifted-space planning, one at a time.
+#[test]
+fn boundary_sign_short_typo_and_shifted_space_guards_one_at_a_time() {
+    let mut bundle = Bundle::load(None);
+    let make_stroke = |ch: &str, alt: &str, group: i32, deferred: bool| {
+        Arc::new(KeyEvent {
+            pressed: true,
+            keycode: 1,
+            key_name: ch.to_owned(),
+            character: ch.to_owned(),
+            characters: vec![ch.to_owned(), alt.to_owned()],
+            group,
+            deferred,
+            ..KeyEvent::default()
+        })
+    };
+
+    // 1. `docker/ VFibyf ` converts `/` -> `.` alongside a double-capital case fix (`plan.replaced` non-empty) with technical logging on.
+    let mut session = bundle.session("app", 0, Vec::new());
+    session.core.settings.set("diagnostics.technical_logging", true.into(), false).expect("in memory");
+    type_us_keys(&mut session, "docker/ VFibyf ");
+    session.idle(1.0);
+    assert_eq!(shown(&session), "docker. Машина ");
+    undo(&mut session);
+    assert_eq!(shown(&session), "docker/ VFibyf ");
+    bundle.give_back(session);
+
+    // 2. `input.rs` pending_boundary_sign space-tracking failure branches: non-space, second space, wrong group, expired deadline, focus change.
+    let mut session = bundle.session("app", 0, Vec::new());
+    type_us_keys(&mut session, "docker?!");
+    assert!(session.core.pending_boundary_sign.is_none(), "non-space clears pending sign");
+    type_us_keys(&mut session, " docker?  ");
+    assert!(session.core.pending_boundary_sign.is_none(), "second space clears pending sign");
+    type_us_keys(&mut session, "docker?");
+    assert!(session.core.pending_boundary_sign.is_some());
+    session.select_layout(1);
+    press_as_laid_out(&mut session, ' ');
+    assert!(session.core.pending_boundary_sign.is_none(), "group change clears pending sign");
+    session.select_layout(0);
+    type_us_keys(&mut session, "docker?");
+    assert!(session.core.pending_boundary_sign.is_some());
+    session.idle(60.0);
+    type_us_keys(&mut session, " ");
+    assert!(session.core.pending_boundary_sign.is_none(), "expired deadline clears pending sign");
+    type_us_keys(&mut session, "docker?");
+    if let Some(pending) = session.core.pending_boundary_sign.as_mut() {
+        pending.window += 1;
+    }
+    type_us_keys(&mut session, " ");
+    assert!(session.core.pending_boundary_sign.is_none(), "window mismatch clears pending sign");
+    bundle.give_back(session);
+
+    // 3. `record_boundary_sign` and `attach_boundary_sign` guards one at a time.
+    let mut session = bundle.session("app", 0, Vec::new());
+    let core = &mut session.core;
+    let d_stroke = make_stroke("d", "в", 0, false);
+    let q_stroke = make_stroke("?", ",", 0, false);
+    let q_deferred = make_stroke("?", ",", 0, true);
+    let slash = make_stroke("/", ".", 0, false);
+    let slash_same = make_stroke("/", "/", 0, false);
+    let space = make_stroke(" ", " ", 0, false);
+    let digit = make_stroke("1", "1", 0, false);
+    let hyphen = make_stroke("-", "-", 0, false);
+    let underscore = make_stroke("_", "_", 0, false);
+
+    // context_assists false & deferred boundary.
+    core.settings.set("detection.context_policy", "shadow".into(), false).expect("in memory");
+    core.record_boundary_sign(&[d_stroke.clone()], &q_stroke, 0, "app");
+    assert!(core.pending_boundary_sign.is_none());
+    core.settings.set("detection.context_policy", "assist".into(), false).expect("in memory");
+    core.record_boundary_sign(&[d_stroke.clone()], &q_deferred, 0, "app");
+    assert!(core.pending_boundary_sign.is_none());
+    // Non-alpha / slash / non-comma-`?` in stem for `?`; non-alpha / hyphen+digit / underscore / non-dot-slash for `/`.
+    let q_same = make_stroke("?", "?", 0, false);
+    core.record_boundary_sign(&[d_stroke.clone()], &q_same, 0, "app");
+    assert!(core.pending_boundary_sign.is_none());
+    core.record_boundary_sign(&[digit.clone()], &q_stroke, 0, "app");
+    assert!(core.pending_boundary_sign.is_none());
+    core.record_boundary_sign(&[d_stroke.clone(), slash.clone()], &q_stroke, 0, "app");
+    assert!(core.pending_boundary_sign.is_none());
+    core.record_boundary_sign(&[d_stroke.clone(), slash_same], &space, 0, "app");
+    assert!(core.pending_boundary_sign.is_none());
+    core.record_boundary_sign(&[digit.clone(), slash.clone()], &space, 0, "app");
+    assert!(core.pending_boundary_sign.is_none());
+    core.record_boundary_sign(&[d_stroke.clone(), underscore, slash.clone()], &space, 0, "app");
+    assert!(core.pending_boundary_sign.is_none());
+    core.record_boundary_sign(&[d_stroke.clone(), hyphen, digit.clone(), slash.clone()], &space, 0, "app");
+    assert!(core.pending_boundary_sign.is_some());
+    let valid_sign = core.pending_boundary_sign.take().expect("sign recorded");
+    // Single-model engine -> no other_groups.
+    let saved_models = core.models.split_off(1);
+    core.record_boundary_sign(&[d_stroke.clone()], &q_stroke, 0, "app");
+    assert!(core.pending_boundary_sign.is_none());
+    core.models.extend(saved_models);
+
+    // `attach_boundary_sign` guards one at a time.
+    let mut base_plan = CorrectionPlan::new(
+        vec![d_stroke.clone()],
+        Some(space.clone()),
+        0,
+        1,
+        "ghbdtn".to_owned(),
+        "Привет".to_owned(),
+        0.99,
+        "app",
+    );
+    base_plan.automatic = true;
+    let base_ref = Arc::new(base_plan);
+    core.context_policy.stream.text = "/ ghbdtn ".to_owned();
+    let attached = core.attach_boundary_sign(Some(&valid_sign), &base_ref);
+    assert!(!Arc::ptr_eq(&attached, &base_ref), "valid sign attaches");
+
+    let mut no_space = valid_sign.clone();
+    no_space.space = None;
+    assert!(Arc::ptr_eq(&core.attach_boundary_sign(Some(&no_space), &base_ref), &base_ref));
+    core.settings.set("detection.context_policy", "shadow".into(), false).expect("in memory");
+    assert!(Arc::ptr_eq(&core.attach_boundary_sign(Some(&valid_sign), &base_ref), &base_ref));
+    core.settings.set("detection.context_policy", "assist".into(), false).expect("in memory");
+    let mutators: [fn(&mut CorrectionPlan); 9] = [
+        |p| p.automatic = false,
+        |p| p.mode = "typo",
+        |p| p.head.push(Arc::new(KeyEvent::default())),
+        |p| p.kept_tail = 1,
+        |p| p.picked_tail = 1,
+        |p| p.source_group = 1,
+        |p| p.target_group = 0,
+        |p| p.application = "other".to_owned(),
+        |p| p.replacement.clear(),
+    ];
+    for mutate in mutators {
+        let modified = base_ref.replaced_with(mutate);
+        assert!(Arc::ptr_eq(&core.attach_boundary_sign(Some(&valid_sign), &modified), &modified));
+    }
+    let mut expired = valid_sign.clone();
+    expired.deadline = core.monotonic() - 1.0;
+    assert!(Arc::ptr_eq(&core.attach_boundary_sign(Some(&expired), &base_ref), &base_ref));
+    let mut wrong_win = valid_sign.clone();
+    wrong_win.window += 1;
+    assert!(Arc::ptr_eq(&core.attach_boundary_sign(Some(&wrong_win), &base_ref), &base_ref));
+    core.context_policy.stream.text = "unrelated".to_owned();
+    assert!(Arc::ptr_eq(&core.attach_boundary_sign(Some(&valid_sign), &base_ref), &base_ref));
+
+    // Also cover `effective_early_min_length` with `prefix_model = None`.
+    let saved_prefix = core.prefix_model.take();
+    core.strokes = vec![d_stroke.clone(), d_stroke.clone()];
+    core.source_group = 0;
+    core.maybe_early_switch().expect("ok");
+    core.prefix_model = saved_prefix;
+    core.strokes.clear();
+    bundle.give_back(session);
+
+    // 3b. Pending boundary sign across a word in the other layout (drops sign: `sign.source_group != source_group`)
+    // and without a recorded space (`sign.space.is_none()`), plus shadow prefix decision logging with `baseline.should_switch == true`.
+    let mut session = bundle.session("app", 0, Vec::new());
+    session.core.settings.write(ks_config::constants::DETECTION_CONTEXT_POLICY, "shadow".to_owned(), false).expect("in memory");
+    session.core.settings.write(ks_config::constants::DIAGNOSTICS_TECHNICAL_LOGGING, true, false).expect("in memory");
+    session.core.settings.write(ks_config::constants::DETECTION_EARLY_SWITCH_MIN_LENGTH, 4_i64, false).expect("in memory");
+    type_us_keys(&mut session, "word ghbd ");
+    session.core.settings.write(ks_config::constants::DETECTION_EARLY_SWITCH_MIN_LENGTH, 2_i64, false).expect("in memory");
+    session.core.settings.write(ks_config::constants::DETECTION_CONTEXT_POLICY, "assist".to_owned(), false).expect("in memory");
+    session.core.settings.write(ks_config::constants::DIAGNOSTICS_TECHNICAL_LOGGING, false, false).expect("in memory");
+    session.select_layout(0);
+    type_us_keys(&mut session, "docker? ");
+    assert!(session.core.pending_boundary_sign.is_some());
+    session.select_layout(1);
+    type_text(&mut session, "он ");
+    assert!(session.core.pending_boundary_sign.is_none(), "different-layout kept word drops pending sign");
+    session.select_layout(0);
+    type_us_keys(&mut session, "docker?a ");
+    assert!(session.core.pending_boundary_sign.is_none(), "pending sign without space drops");
+    bundle.give_back(session);
+
+    // 4. Short Russian typo `other_reading_known` branches (English, Latin>=50, identifier, protected token, excluded word) and `shifted_space_plan` guards.
+    let mut session = russian(&mut bundle);
+    session.core.settings.write(ks_config::constants::EXCLUSIONS_WORDS, vec!["ен".to_owned(), "nxj".to_owned()], false).expect("in memory");
+    // `ен` is excluded; `тчо` has reading `nxj` which is excluded.
+    for kept in ["ен ", "тчо "] {
+        let before = shown(&session);
+        type_text(&mut session, kept);
+        session.idle(1.0);
+        assert_eq!(shown(&session), format!("{before}{kept}"), "short typo guard {kept:?}");
+    }
+    // Add a protected token matching a 2-letter reading (`ty` for `ен`), and directly exercise identifier (`acpi` -> `фсзш`) and English (`in` -> `шт`) in `typo_plan`.
+    let saved_protected = session.core.detector.protected_tokens.clone();
+    session.core.detector.protected_tokens = Arc::new(ks_lang::detector::ProtectedTokens::from_text("ty\n"));
+    session.core.settings.write(ks_config::constants::EXCLUSIONS_WORDS, Vec::new(), false).expect("in memory");
+    let before = shown(&session);
+    type_text(&mut session, "ен ");
+    session.idle(1.0);
+    assert_eq!(shown(&session), format!("{before}ен "), "protected other reading blocks short typo");
+    session.core.detector.protected_tokens = saved_protected;
+
+    // `shifted_space_plan` guards one at a time.
+    let core = &mut session.core;
+    let ru_keys = |text: &str| -> Vec<Arc<KeyEvent>> {
+        text.chars()
+            .map(|ch| {
+                let key = KEYS.iter().find(|k| k.characters[1] == ch).expect("ru key");
+                let strings = key.strings();
+                Arc::new(KeyEvent {
+                    pressed: true,
+                    keycode: key.keycode,
+                    key_name: key.characters[0].to_string(),
+                    character: strings[1].clone(),
+                    characters: strings,
+                    group: 1,
+                    ..KeyEvent::default()
+                })
+            })
+            .collect()
+    };
+    let sp_ru = make_stroke(" ", " ", 1, false);
+    for ru_word in ["ыв", "фсзш", "шт", "ещ"] {
+        let keys = ru_keys(ru_word);
+        let plan = Arc::new(CorrectionPlan::new(keys.clone(), Some(sp_ru.clone()), 1, 1, ru_word.to_owned(), ru_word.to_owned(), 0.0, "app"));
+        assert!(core.typo_plan(&plan, &keys).expect("ok").is_none(), "other_reading_known blocks {ru_word}");
+    }
+    let sp_def = make_stroke(" ", " ", 1, true);
+    let comma_ru = make_stroke(",", ",", 1, false);
+    let first_strokes = ru_keys("ест");
+    let second_strokes = ru_keys("ьвремя");
+    let valid_kept = Arc::new(ks_engine::engine::KeptWord {
+        plan: Arc::new(CorrectionPlan::new(
+            first_strokes.clone(),
+            Some(sp_ru.clone()),
+            1,
+            0,
+            "ест".to_owned(),
+            "tcn".to_owned(),
+            0.0,
+            "app",
+        )),
+        baseline: None,
+        field: None,
+        window: core.focus_or_zero(),
+        deadline: core.monotonic() + 60.0,
+        segmentation_open: false,
+        after_caret_move: false,
+    });
+    core.context_policy.stream.text = "ест ьвремя ".to_owned();
+    assert!(core.shifted_space_plan(&[valid_kept.clone()], &second_strokes, &sp_ru, 1, "app").expect("ok").is_some());
+    // Non-Russian locale.
+    assert!(core.shifted_space_plan(&[valid_kept.clone()], &second_strokes, &sp_ru, 0, "app").expect("ok").is_none());
+    // `typo_erased` active.
+    core.typo_erased = Some("ест".to_owned());
+    assert!(core.shifted_space_plan(&[valid_kept.clone()], &second_strokes, &sp_ru, 1, "app").expect("ok").is_none());
+    core.typo_erased = None;
+    // Non-space and deferred previous boundaries.
+    for bad_boundary in [comma_ru, sp_def] {
+        let mut kw = (*valid_kept).clone();
+        kw.plan = kw.plan.replaced_with(|p| p.boundary = Some(bad_boundary.clone()));
+        assert!(core.shifted_space_plan(&[Arc::new(kw)], &second_strokes, &sp_ru, 1, "app").expect("ok").is_none());
+    }
+    // Previous plan trailing / source_group / application / window / deadline / mixed stroke group.
+    let mut kw_trail = (*valid_kept).clone();
+    kw_trail.plan = kw_trail.plan.replaced_with(|p| p.trailing = vec![make_stroke(".", ".", 1, false)]);
+    assert!(core.shifted_space_plan(&[Arc::new(kw_trail)], &second_strokes, &sp_ru, 1, "app").expect("ok").is_none());
+    let mut kw_grp = (*valid_kept).clone();
+    kw_grp.plan = kw_grp.plan.replaced_with(|p| p.source_group = 0);
+    assert!(core.shifted_space_plan(&[Arc::new(kw_grp)], &second_strokes, &sp_ru, 1, "app").expect("ok").is_none());
+    let mut kw_app = (*valid_kept).clone();
+    kw_app.plan = kw_app.plan.replaced_with(|p| p.application = "other".to_owned());
+    assert!(core.shifted_space_plan(&[Arc::new(kw_app)], &second_strokes, &sp_ru, 1, "app").expect("ok").is_none());
+    let mut kw_win = (*valid_kept).clone();
+    kw_win.window += 1;
+    assert!(core.shifted_space_plan(&[Arc::new(kw_win)], &second_strokes, &sp_ru, 1, "app").expect("ok").is_none());
+    let mut kw_exp = (*valid_kept).clone();
+    kw_exp.deadline = core.monotonic() - 1.0;
+    assert!(core.shifted_space_plan(&[Arc::new(kw_exp)], &second_strokes, &sp_ru, 1, "app").expect("ok").is_none());
+    let mut mixed_second = second_strokes.clone();
+    mixed_second[0] = make_stroke("ь", "m", 0, false);
+    assert!(core.shifted_space_plan(&[valid_kept.clone()], &mixed_second, &sp_ru, 1, "app").expect("ok").is_none());
+    // Learned keep rules for first and second word + `learning` disabled.
+    use ks_config::learning::{LearnedRule, RuleAction};
+    core.learning.add_rule(LearnedRule { action: RuleAction::Keep, ..LearnedRule::new("ест", 1, 0) }).expect("rule");
+    assert!(core.shifted_space_plan(&[valid_kept.clone()], &second_strokes, &sp_ru, 1, "app").expect("ok").is_none());
+    core.learning.clear().expect("clear");
+    core.learning.add_rule(LearnedRule { action: RuleAction::Keep, ..LearnedRule::new("ьвремя", 1, 0) }).expect("rule");
+    assert!(core.shifted_space_plan(&[valid_kept.clone()], &second_strokes, &sp_ru, 1, "app").expect("ok").is_none());
+    core.settings.set("detection.learning", false.into(), false).expect("in memory");
+    assert!(core.shifted_space_plan(&[valid_kept.clone()], &second_strokes, &sp_ru, 1, "app").expect("ok").is_some());
+    core.settings.set("detection.learning", true.into(), false).expect("in memory");
+    core.learning.clear().expect("clear");
+    // Other-group known reading (`ешьу` -> `time` in en_US typo lexicon) and `ё` normalisation in `in_russian_lexicon` (`ещ ёвремя` -> `ещё время`).
+    let yo_first = ru_keys("ещ");
+    let yo_second = ru_keys("ёвремя");
+    let kw_yo = Arc::new(ks_engine::engine::KeptWord {
+        plan: Arc::new(CorrectionPlan::new(yo_first, Some(sp_ru.clone()), 1, 0, "ещ".to_owned(), "to".to_owned(), 0.0, "app")),
+        ..(*valid_kept).clone()
+    });
+    core.context_policy.stream.text = "ещ ёвремя ".to_owned();
+    assert!(core.shifted_space_plan(&[kw_yo], &yo_second, &sp_ru, 1, "app").expect("ok").is_some());
+    let time_keys = ru_keys("ешьу");
+    let kw_time = Arc::new(ks_engine::engine::KeptWord {
+        plan: Arc::new(CorrectionPlan::new(time_keys, Some(sp_ru.clone()), 1, 0, "ешьу".to_owned(), "time".to_owned(), 0.0, "app")),
+        ..(*valid_kept).clone()
+    });
+    core.context_policy.stream.text = "ешьу ьвремя ".to_owned();
+    assert!(core.shifted_space_plan(&[kw_time], &second_strokes, &sp_ru, 1, "app").expect("ok").is_none());
+
+    bundle.give_back(session);
+    bundle.clean();
+}

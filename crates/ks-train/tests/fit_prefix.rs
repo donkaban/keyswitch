@@ -438,6 +438,8 @@ mod words {
             acceptance_per_mille: Some(250),
             minimum_words_per_direction: Some(0),
             minimum_hard_words_per_direction: Some(0),
+            cyrillic_terms: false,
+            unattested_code_only: false,
         }
     }
 
@@ -780,6 +782,27 @@ mod words {
         let other = scratch("words-freeze-other").join("other");
         refused(&on(&["--hold-out", &sample_text, "--rebuild", &other.display().to_string()]), "the rebuilt word corpus differs from its receipt");
         refused(&on(&["--hold-out", &sample_text, "--freeze", &frozen_text]), "refusing to overwrite");
+        // Also freeze a corpus with `cyrillic_terms: true` and `minimum_characters: 2` to exercise Cyrillic technical terms.
+        let cyr_config_path = folder.join("config-cyr.json");
+        let mut cyr_cfg = config("model/words-frozen-cyr");
+        cyr_cfg.cyrillic_terms = true;
+        cyr_cfg.minimum_word_length = 2;
+        write(&cyr_config_path, &cyr_cfg);
+        let cyr_frozen = small.join("model/words-frozen-cyr");
+        let cyr_out = trainer()
+            .arg("prefix-corpus")
+            .arg("--tree")
+            .arg(&small)
+            .arg("--config")
+            .arg(&cyr_config_path)
+            .arg("--base")
+            .arg(folder.join("base"))
+            .args(["--hold-out", &sample_text, "--freeze", &cyr_frozen.display().to_string()])
+            .output()
+            .expect("the trainer starts");
+        let _ = succeeded(&cyr_out);
+        let cyr_receipt: Receipt = read(&cyr_frozen.join("corpus.json"));
+        assert!(cyr_receipt.sha256.contains_key("train"));
         // A freeze into a folder that has its config keeps that one.
         let kept = small.join("model/words-kept");
         std::fs::create_dir_all(&kept).expect("a folder");
@@ -986,6 +1009,20 @@ mod words {
         let again = output.parent().expect("a folder").join("classes-again.json");
         succeeded(&trainer().arg("prefix-report").arg("--fit").arg(&output).arg("--output").arg(&again).output().expect("the trainer starts"));
         assert_eq!(std::fs::read(&again).expect("a report"), std::fs::read(output.join("classes.json")).expect("the classes"));
+
+        // Schema 5 with `per_length_thresholds: true` and `minimum_prefix_characters: 2` under `mean_key`.
+        let v5_changes = [
+            ("runtime_feature_version", "5"),
+            ("epochs", "2"),
+            ("convert_from_characters", "2"),
+            ("minimum_prefix_characters", "2"),
+            ("per_length_thresholds", "true"),
+            ("thresholds", "[0.9,0.95,0.985,0.995,1.0]"),
+        ];
+        let v5_recipe = key_recipe(&small, "words-fit", &v5_changes);
+        let v5_out = scratch("words-fit-v5-out").join("out");
+        let v5_answer = fit(&v5_recipe, &v5_out);
+        assert!(v5_out.join("prefix-candidate.json").is_file(), "{}{}", String::from_utf8_lossy(&v5_answer.stdout), String::from_utf8_lossy(&v5_answer.stderr));
         // A recipe that names a folder without a word corpus.
         let elsewhere = word_recipe(&small, "prefix_v1", &changes);
         refused(&fit(&elsewhere, &scratch("words-fit-none").join("out")), "holds no word corpus");

@@ -76,10 +76,13 @@ impl EngineCore {
             return Ok(());
         }
         self.context_waiting = None;
+        let pending_sign = self.pending_boundary_sign.take();
         self.log_context_wait("context_wait_settled", Some(&waiting), "pause", &[]);
         self.learning_prompt_after = None;
         let confidence = result.decision.confidence;
-        self.execute_correction(waiting.plan.replaced_with(|plan| plan.confidence = confidence), None);
+        let plan = waiting.plan.replaced_with(|plan| plan.confidence = confidence);
+        let plan = self.attach_boundary_sign(pending_sign.as_ref(), &plan);
+        self.execute_correction(plan, None);
         Ok(())
     }
 
@@ -135,8 +138,10 @@ impl EngineCore {
         }
         self.log_context_wait("context_wait_settled", Some(&waiting), trigger.as_str(), &[]);
         self.learning_prompt_after = None;
+        let pending_sign = self.pending_boundary_sign.take();
         let confidence = result.decision.confidence;
-        self.pending = Some(waiting.plan.replaced_with(|plan| plan.confidence = confidence));
+        let plan = waiting.plan.replaced_with(|plan| plan.confidence = confidence);
+        self.pending = Some(self.attach_boundary_sign(pending_sign.as_ref(), &plan));
         Ok(())
     }
 
@@ -305,6 +310,14 @@ impl EngineCore {
             })?;
         }
         if inside.is_none() && head == 0 && trailing.is_empty() {
+            if !decision.should_convert
+                && let Some(origin) = self.early_switch_origin
+                && self.joined_head(&stem, source_group) > 0
+            {
+                // As at a boundary (commit_word): settle a hyphenated early switch before deciding its joined part,
+                // so a false early switch reverts whole while a valid English head still splits cleanly.
+                decision = self.settle_early_switch(decision, &stem, source_group, origin, &application, CorrectionTrigger::Pause, "")?;
+            }
             let targets: Vec<i64> = alternatives.iter().map(|entry| entry.0).collect();
             if let Some((split, part)) =
                 self.decide_joined_part(&stem, &stem_signs, source_group, &targets, &application, CorrectionTrigger::Pause, None, &decision)?
@@ -356,6 +369,7 @@ impl EngineCore {
         // other layout ended the wait with `tot` left standing.
         let waiting = self.context_waiting.take();
         let provisional = self.provisional.take();
+        let pending_sign = self.pending_boundary_sign.take();
         let mut kept = std::mem::take(&mut self.kept);
         let mut joint: Option<(PlanRef, DetectionDecision)> = None;
         if !trailing.is_empty() || head != 0 || !signs.is_empty() {
@@ -418,6 +432,7 @@ impl EngineCore {
             }
             plan
         };
+        let plan = self.attach_boundary_sign(pending_sign.as_ref(), &plan);
         self.strokes = Vec::new();
         self.insertion = None;
         self.source_group = -1;

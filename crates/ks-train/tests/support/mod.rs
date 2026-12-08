@@ -273,8 +273,9 @@ pub(crate) fn recipe() -> Value {
     for (name, frames) in [("natural_frames", 40), ("term_frames", 30), ("abbreviation_frames", 20), ("typo_frames", 20), ("maximum_features", 500)] {
         recipe["kept_neighbour_curriculum"][name] = json!(frames);
     }
-    recipe["letter_curriculum"]["term_sentences"] = json!(20);
-    recipe["letter_curriculum"]["english_sentences"] = json!(20);
+    for (field, value) in [("term_sentences", 20), ("english_sentences", 20), ("token_cap", 4)] {
+        recipe["letter_curriculum"][field] = json!(value);
+    }
     let names: Vec<String> = recipe.as_object().expect("an object").keys().filter(|name| name.ends_with("_curriculum")).cloned().collect();
     for name in names {
         let part = &mut recipe[&name];

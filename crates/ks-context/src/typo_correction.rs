@@ -23,9 +23,12 @@
 use ks_cast::To as _;
 use crate::constants::{
     KEYBOARD_ROW_LENGTHS, TYPO_ALPHABETS, TYPO_BLOCK_FORMS, TYPO_CANDIDATE_MIN_COUNT, TYPO_COUNT_LOG_SCALE, TYPO_DELETION_LOG_PROBABILITY, TYPO_FORM_SEPARATOR,
-    TYPO_FREQUENCY_MAX_BYTES, TYPO_FREQUENCY_SCHEMA_VERSION, TYPO_INSERTION_LOG_PROBABILITY, TYPO_MIN_LETTERS, TYPO_OCCURRENCE_HASH_BYTES,
-    TYPO_POSTERIOR_RATIO, TYPO_SECTIONS, TYPO_SUBSTITUTION_LOG_PROBABILITY, TYPO_TRANSPOSED_LETTERS, TYPO_TRANSPOSITION_LOG_PROBABILITY,
-    TYPO_WRITTEN_MIN_COUNT, TYPO_WRITTEN_SECTIONS, VERSION_HASH_CHARACTERS,
+    TYPO_FOUR_LETTER_MIN_LETTERS, TYPO_FOUR_LETTER_MIN_WRITTEN, TYPO_FREQUENCY_MAX_BYTES, TYPO_FREQUENCY_SCHEMA_VERSION, TYPO_INSERTION_LOG_PROBABILITY,
+    TYPO_MIN_LETTERS, TYPO_OCCURRENCE_HASH_BYTES, TYPO_POSTERIOR_RATIO, TYPO_RUSSIAN_LOCALE, TYPO_SECTIONS, TYPO_SHIFTED_SPACE_MIN_WEIGHT,
+    TYPO_SHIFTED_SPACE_MIN_WORD_LETTERS, TYPO_SHIFTED_SPACE_RARE_WRITTEN_MAX, TYPO_SHIFTED_SPACE_WRITTEN_MIN_COUNT,
+    TYPO_SHORT_FOUR_LETTER_SUB_MIN_WEIGHT, TYPO_SHORT_RIVAL_RATIO, TYPO_SHORT_TRANSPOSITION_MAX_TYPED_WRITTEN, TYPO_SHORT_TRANSPOSITION_MIN_LETTERS,
+    TYPO_SHORT_TRANSPOSITION_MIN_WRITTEN, TYPO_SHORT_TRANSPOSITION_TYPED_RATIO, TYPO_SUBSTITUTION_LOG_PROBABILITY, TYPO_TRANSPOSED_LETTERS,
+    TYPO_TRANSPOSITION_LOG_PROBABILITY, TYPO_WRITTEN_MIN_COUNT, TYPO_WRITTEN_SECTIONS, VERSION_HASH_CHARACTERS,
 };
 use crate::context_model::TermTables;
 use ks_backend::KeyEvent;
@@ -1047,6 +1050,223 @@ impl TypoCorrector {
     pub fn decide(&self, candidates: &[Candidate], capital: bool) -> TypoJudgement {
         decide_under(&self.policy, candidates, capital)
     }
+
+    /// Strict typo correction for short Russian words below `TYPO_MIN_LETTERS` (2-4 letters):
+    ///
+    /// 1. Adjacent-letter transpositions (2-4 letters, e.g. `ен` -> `не`, `тчо` -> `что`, `елси` -> `если`,
+    ///    `блыо` -> `было`, `андо` -> `надо`), where the typed form is absent from the core lexicons and
+    ///    negligibly rare in written text compared to the target word.
+    /// 2. Single missing-letter insertions in 4-letter words (`бдут` -> `будут`, `тгда` -> `тогда`), where the
+    ///    typed form occurs in neither the subtitle list nor written text.
+    ///
+    /// Every candidate must dominate all competing one-edit written words by at least `TYPO_SHORT_RIVAL_RATIO`.
+    pub fn judge_short_russian(
+        &self,
+        word: &str,
+        locale: &str,
+        readings: &[(&str, &str)],
+        capital_allowed: bool,
+        known_core: &dyn Fn(&str) -> bool,
+        in_russian_lexicon: &dyn Fn(&str) -> bool,
+        other_reading_known: &dyn Fn(&str) -> bool,
+        written: &dyn Fn(&str) -> u64,
+    ) -> Option<TypoJudgement> {
+        if locale != TYPO_RUSSIAN_LOCALE {
+            return None;
+        }
+        let lexicon = self.lexicon(locale)?;
+        let length = pystr::len(word);
+        if !(TYPO_SHORT_TRANSPOSITION_MIN_LETTERS..TYPO_MIN_LETTERS).contains(&length) {
+            return None;
+        }
+        let lower = pystr::casefold(word);
+        if !lower.chars().all(|c| lexicon.alphabet.contains(c))
+            || pystr::slice(word, Some(1), None) != pystr::slice(&lower, Some(1), None)
+        {
+            return None;
+        }
+        let capital = lower != word;
+        if capital && !capital_allowed {
+            return None;
+        }
+        if known_core(word)
+            || readings.iter().any(|(other, reading)| {
+                self.lexicon(other).is_some_and(|other_lexicon| other_lexicon.occurs(&pystr::casefold(reading)))
+                    || other_reading_known(reading)
+            })
+        {
+            return None;
+        }
+        let typed_written = written_count(&lower, written);
+        let chars: Vec<char> = lower.chars().collect();
+        let mut best: Option<(String, Edit, u64)> = None;
+        if typed_written <= TYPO_SHORT_TRANSPOSITION_MAX_TYPED_WRITTEN {
+            let min_written = if length < TYPO_FOUR_LETTER_MIN_LETTERS {
+                TYPO_SHORT_TRANSPOSITION_MIN_WRITTEN
+            } else {
+                TYPO_FOUR_LETTER_MIN_WRITTEN
+            };
+            for position in 0..chars.len() - 1 {
+                if chars[position] == chars[position + 1] {
+                    continue;
+                }
+                let edit = Edit { operation: Operation::Transposition, position, letter: None };
+                let candidate = edit.apply(&lower);
+                if !in_russian_lexicon(&candidate) {
+                    continue;
+                }
+                if length >= TYPO_FOUR_LETTER_MIN_LETTERS
+                    && lexicon.weight(&candidate).is_none_or(|weight| weight < TYPO_SHORT_FOUR_LETTER_SUB_MIN_WEIGHT)
+                {
+                    continue;
+                }
+                let count = written_count(&candidate, written);
+                if count >= min_written
+                    && (typed_written == 0 || count >= typed_written.saturating_mul(TYPO_SHORT_TRANSPOSITION_TYPED_RATIO))
+                    && best.as_ref().is_none_or(|(_, _, prev)| count > *prev)
+                {
+                    best = Some((candidate, edit, count));
+                }
+            }
+        }
+        if best.is_none() && length == TYPO_FOUR_LETTER_MIN_LETTERS && typed_written == 0 && !lexicon.occurs(&lower) {
+            for position in 0..=chars.len() {
+                for letter in lexicon.alphabet.chars() {
+                    let edit = Edit { operation: Operation::Insertion, position, letter: Some(letter) };
+                    let candidate = edit.apply(&lower);
+                    if !in_russian_lexicon(&candidate)
+                        || lexicon.weight(&candidate).is_none_or(|weight| weight < TYPO_SHORT_FOUR_LETTER_SUB_MIN_WEIGHT)
+                    {
+                        continue;
+                    }
+                    let count = written_count(&candidate, written);
+                    if count >= TYPO_FOUR_LETTER_MIN_WRITTEN && best.as_ref().is_none_or(|(_, _, prev)| count > *prev) {
+                        best = Some((candidate, edit, count));
+                    }
+                }
+            }
+        }
+        let (candidate, edit, _) = best?;
+        let rivals = self.written_candidates(&lower, locale, written);
+        let evidence = written_evidence(&self.policy, &candidate, &rivals);
+        if evidence.margin < ks_text::log(TYPO_SHORT_RIVAL_RATIO).expect("a positive ratio") {
+            return None;
+        }
+        let cased = if capital {
+            format!("{}{}", pystr::upper(pystr::slice(&candidate, None, Some(1))), pystr::slice(&candidate, Some(1), None))
+        } else {
+            candidate.clone()
+        };
+        let weight = lexicon.weight(&candidate).unwrap_or_else(|| {
+            ks_text::py_round_to_int(evidence.count.to::<f64>().ln() * TYPO_COUNT_LOG_SCALE.to::<f64>()).expect("finite weight").to::<i64>()
+        });
+        Some(TypoJudgement {
+            reason: Reason::Corrected,
+            choice: Some(TypoChoice { word: cased, edit, weight, candidates: rivals.len(), margin: evidence.margin }),
+            candidates: rivals.len(),
+            written: Some(evidence),
+        })
+    }
+
+    /// Judge whether a space between two Russian words was typed one letter too early (`ест ьвремя` -> `есть время`)
+    /// or one letter too late (`естьв ремя` -> `есть время`).
+    pub fn judge_shifted_space(
+        &self,
+        first: &str,
+        second: &str,
+        locale: &str,
+        first_known: bool,
+        second_known: bool,
+        in_russian_lexicon: &dyn Fn(&str) -> bool,
+        written: &dyn Fn(&str) -> u64,
+    ) -> Option<ShiftedSpaceChoice> {
+        if locale != TYPO_RUSSIAN_LOCALE {
+            return None;
+        }
+        let lexicon = self.lexicon(locale)?;
+        let first_lower = pystr::casefold(first);
+        let second_lower = pystr::casefold(second);
+        let first_len = pystr::len(first);
+        let second_len = pystr::len(second);
+        if first_len == 0
+            || second_len == 0
+            || second_lower != second
+            || !first_lower.chars().all(|c| lexicon.alphabet.contains(c))
+            || !second_lower.chars().all(|c| lexicon.alphabet.contains(c))
+            || pystr::slice(first, Some(1), None) != pystr::slice(&first_lower, Some(1), None)
+        {
+            return None;
+        }
+        let first_capital = first_lower != first;
+        let strong = |word: &str| {
+            let len = pystr::len(word);
+            in_russian_lexicon(word)
+                && written_count(word, written) >= TYPO_SHIFTED_SPACE_WRITTEN_MIN_COUNT
+                && (len < TYPO_FOUR_LETTER_MIN_LETTERS || lexicon.weight(word).is_some_and(|weight| weight >= TYPO_SHIFTED_SPACE_MIN_WEIGHT))
+        };
+        let first_chars: Vec<char> = first_lower.chars().collect();
+        let second_chars: Vec<char> = second_lower.chars().collect();
+        let right = if second_chars.len() > TYPO_SHIFTED_SPACE_MIN_WORD_LETTERS && !lexicon.occurs(&second_lower) && !second_known {
+            let mut new_first = first_lower.clone();
+            new_first.push(second_chars[0]);
+            let new_second: String = second_chars[1..].iter().collect();
+            (strong(&new_first) && strong(&new_second)).then_some((new_first, new_second))
+        } else {
+            None
+        };
+        let left = if first_chars.len() > TYPO_SHIFTED_SPACE_MIN_WORD_LETTERS
+            && !lexicon.occurs(&first_lower)
+            && !first_known
+            && !in_russian_lexicon(&second_lower)
+            && written_count(&second_lower, written) <= TYPO_SHIFTED_SPACE_RARE_WRITTEN_MAX
+        {
+            let new_first: String = first_chars[..first_chars.len() - 1].iter().collect();
+            let mut new_second = String::with_capacity(second_lower.len() + 4);
+            new_second.push(first_chars[first_chars.len() - 1]);
+            new_second.push_str(&second_lower);
+            (strong(&new_first) && strong(&new_second)).then_some((new_first, new_second))
+        } else {
+            None
+        };
+        let (direction, new_first, new_second) = match (right, left) {
+            (Some((a, b)), None) => (ShiftDirection::Right, a, b),
+            (None, Some((a, b))) => (ShiftDirection::Left, a, b),
+            _ => return None,
+        };
+        let first_cased = if first_capital {
+            format!("{}{}", pystr::upper(pystr::slice(&new_first, None, Some(1))), pystr::slice(&new_first, Some(1), None))
+        } else {
+            new_first
+        };
+        Some(ShiftedSpaceChoice { direction, first: first_cased, second: new_second })
+    }
+}
+
+/// Which way the space moves in a shifted-space typo fix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShiftDirection {
+    /// Space was typed one letter too early (`ест ьвремя` -> `есть время`): move space right.
+    Right,
+    /// Space was typed one letter too late (`естьв ремя` -> `есть время`): move space left.
+    Left,
+}
+
+impl ShiftDirection {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ShiftDirection::Right => "shifted_space_right",
+            ShiftDirection::Left => "shifted_space_left",
+        }
+    }
+}
+
+/// The corrected pair for a shifted-space typo (`ест ьвремя` -> `есть` + `время`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShiftedSpaceChoice {
+    pub direction: ShiftDirection,
+    pub first: String,
+    pub second: String,
 }
 
 /// The section of the written list (`TermTables::term`) that counts the words of a locale's text, if it has one.
@@ -1146,6 +1366,21 @@ fn log_sum(values: &[f64]) -> f64 {
     high + py_sum(values.iter().map(|&value| (value - high).exp())).ln()
 }
 
+/// Whether the engine knows a reading from its core lexicons (spelt with `ё` or `е`), the identifier index,
+/// the code guard's protected tokens, or the user's exclusions — excluding raw web term tables that may hold typos.
+pub fn known_in_core(
+    text: &str, lexicons: &[&WordTable], identifiers: Option<&IdentifierLexicon>, protected: &ProtectedTokens,
+    excluded: &dyn Fn(&str) -> bool,
+) -> bool {
+    let lower = pystr::casefold(text);
+    let plain: String = text.chars().map(|c| if c == YO { YE } else { c }).collect();
+    let spellings = [LanguageModel::normalize(text), LanguageModel::normalize(&plain)];
+    lexicons.iter().any(|lexicon| spellings.iter().any(|spelling| lexicon.contains(spelling)))
+        || identifiers.is_some_and(|lexicon| lexicon.contains(text))
+        || is_protected_token(text, protected)
+        || excluded(&lower)
+}
+
 /// Whether the engine knows a reading from anything but the counted lists: a word of its lexicons (spelt with `ё` or `е`,
 /// no spell checker), a word the term tables count in any alphabet, a name of the identifier index, a token the code guard
 /// protects, or a word the user excluded.
@@ -1154,13 +1389,8 @@ pub fn known_elsewhere(
     excluded: &dyn Fn(&str) -> bool,
 ) -> bool {
     let lower = pystr::casefold(text);
-    let plain: String = text.chars().map(|c| if c == YO { YE } else { c }).collect();
-    let spellings = [LanguageModel::normalize(text), LanguageModel::normalize(&plain)];
-    lexicons.iter().any(|lexicon| spellings.iter().any(|spelling| lexicon.contains(spelling)))
+    known_in_core(text, lexicons, identifiers, protected, excluded)
         || crate::context_model::TERM_ALPHABETS.iter().any(|alphabet| terms.term(alphabet).contains(&lower))
-        || identifiers.is_some_and(|lexicon| lexicon.contains(text))
-        || is_protected_token(text, protected)
-        || excluded(&lower)
 }
 
 /// The last key press that typed each letter, by layout: the key a correction types for a letter not in the word.
@@ -1297,5 +1527,133 @@ mod tests {
             assert!(TypoLexicon::load(&path, "en_US").is_err());
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn short_russian_and_shifted_space_judgements() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources");
+        let corrector = TypoCorrector::packaged(&dir, &["en_US", "ru_RU"]).expect("packaged typo lexicons");
+        let tables = TermTables::load(&dir.join("models")).expect("term tables");
+        let ru_words: std::collections::HashSet<&str> = [
+            "не", "что", "если", "меня", "было", "надо", "ты", "вы", "будут", "тогда", "есть", "время", "ест",
+            "уже", "лучше", "знаю", "ил", "ан", "ряд", "кода",
+        ]
+        .into_iter()
+        .collect();
+        let in_ru = |form: &str| ru_words.contains(form);
+        let written = |form: &str| tables.term("russian").count(form);
+        let other_known = |reading: &str| {
+            let lower = pystr::casefold(reading);
+            tables.term("english").count(&lower) > 0 || tables.term("latin").count(&lower) >= crate::constants::TYPO_SHORT_OTHER_LATIN_MIN_COUNT
+        };
+        // Short transpositions: 2-4 letters.
+        let hit = corrector
+            .judge_short_russian("ен", "ru_RU", &[("en_US", "ty")], false, &in_ru, &in_ru, &other_known, &written)
+            .expect("ен -> не");
+        assert_eq!(hit.choice.as_ref().map(|c| c.word.as_str()), Some("не"));
+        let cap_hit = corrector
+            .judge_short_russian("Ен", "ru_RU", &[("en_US", "Ty")], true, &in_ru, &in_ru, &other_known, &written)
+            .expect("Ен -> Не at sentence start");
+        assert_eq!(cap_hit.choice.as_ref().map(|c| c.word.as_str()), Some("Не"));
+        assert!(corrector.judge_short_russian("Ен", "ru_RU", &[("en_US", "Ty")], false, &in_ru, &in_ru, &other_known, &written).is_none());
+        assert_eq!(
+            corrector
+                .judge_short_russian("тчо", "ru_RU", &[("en_US", "nxj")], false, &in_ru, &in_ru, &other_known, &written)
+                .and_then(|j| j.choice.map(|c| c.word)),
+            Some("что".to_owned()),
+        );
+        assert_eq!(
+            corrector
+                .judge_short_russian("елси", "ru_RU", &[("en_US", "tkcb")], false, &in_ru, &in_ru, &other_known, &written)
+                .and_then(|j| j.choice.map(|c| c.word)),
+            Some("если".to_owned()),
+        );
+        // 4-letter single insertion.
+        assert_eq!(
+            corrector
+                .judge_short_russian("бдут", "ru_RU", &[("en_US", ",len")], false, &in_ru, &in_ru, &other_known, &written)
+                .and_then(|j| j.choice.map(|c| c.word)),
+            Some("будут".to_owned()),
+        );
+        // Guards: non-Russian, too short/long, non-alphabet/inner capital, known word, other reading (sd/English), slang, rare target.
+        assert!(corrector.lexicon("ru_RU").unwrap().size() > 0);
+        assert!(corrector.judge_short_russian("ен", "en_US", &[], false, &in_ru, &in_ru, &other_known, &written).is_none());
+        assert!(corrector.judge_short_russian("е", "ru_RU", &[], false, &in_ru, &in_ru, &other_known, &written).is_none());
+        assert!(corrector.judge_short_russian("ab", "ru_RU", &[], false, &in_ru, &in_ru, &other_known, &written).is_none());
+        assert!(corrector.judge_short_russian("еН", "ru_RU", &[], true, &in_ru, &in_ru, &other_known, &written).is_none());
+        assert!(corrector.judge_short_russian("ил", "ru_RU", &[], false, &in_ru, &in_ru, &other_known, &written).is_none());
+        assert!(corrector.judge_short_russian("ыв", "ru_RU", &[("en_US", "sd")], false, &in_ru, &in_ru, &other_known, &written).is_none());
+        assert!(corrector.judge_short_russian("ешьу", "ru_RU", &[("en_US", "time")], false, &in_ru, &in_ru, &|_| false, &written).is_none());
+        assert!(corrector.judge_short_russian("чот", "ru_RU", &[], false, &in_ru, &in_ru, &other_known, &written).is_none());
+        assert!(corrector.judge_short_russian("ярд", "ru_RU", &[], false, &in_ru, &in_ru, &other_known, &written).is_none());
+        assert!(corrector.judge_short_russian("окда", "ru_RU", &[], false, &in_ru, &in_ru, &other_known, &written).is_none());
+        assert!(corrector.judge_short_russian("особ", "ru_RU", &[], false, &in_ru, &in_ru, &other_known, &written).is_none());
+        // Typed-to-candidate ratio guard when typed_written > 0, and 4-letter form already present in subtitle lexicon.
+        let low_ratio_written = |form: &str| match form {
+            "ен" => 10,
+            "не" => 50_000,
+            _ => written(form),
+        };
+        assert!(corrector.judge_short_russian("ен", "ru_RU", &[], false, &in_ru, &in_ru, &other_known, &low_ratio_written).is_none());
+        assert!(corrector.judge_short_russian("мама", "ru_RU", &[], false, &|_| false, &in_ru, &other_known, &|_| 0).is_none());
+        assert!(corrector.judge_short_russian("бдут", "ru_RU", &[], false, &|_| false, &in_ru, &other_known, &|_| 1).is_none());
+        // 4-letter insertion: competing candidates (below threshold, higher, lower) and a low-weight candidate skipped.
+        let multi_insert_in_ru = |form: &str| in_ru(form) || matches!(form, "слава" | "слова");
+        let prefer_first = |form: &str| match form {
+            "слва" => 0,
+            "слава" => 1_000_000,
+            "слова" => 10_000,
+            _ => written(form),
+        };
+        assert_eq!(
+            corrector
+                .judge_short_russian("слва", "ru_RU", &[], false, &|_| false, &multi_insert_in_ru, &|_| false, &prefer_first)
+                .and_then(|j| j.choice.map(|c| c.word)),
+            Some("слава".to_owned()),
+        );
+        let skip_low = |form: &str| match form {
+            "слва" => 0,
+            "слава" => 1,
+            "слова" => 1_000_000,
+            _ => written(form),
+        };
+        assert_eq!(
+            corrector
+                .judge_short_russian("слва", "ru_RU", &[], false, &|_| false, &multi_insert_in_ru, &|_| false, &skip_low)
+                .and_then(|j| j.choice.map(|c| c.word)),
+            Some("слова".to_owned()),
+        );
+        let low_weight_in_ru = |form: &str| form == "бдута" || in_ru(form);
+        let _ = corrector.judge_short_russian("бдут", "ru_RU", &[], false, &|_| false, &low_weight_in_ru, &|_| false, &written);
+
+        // Shifted-space judgements: early space (Right) and late space (Left).
+        assert_eq!(
+            corrector.judge_shifted_space("ест", "ьвремя", "ru_RU", true, false, &in_ru, &written),
+            Some(ShiftedSpaceChoice { direction: ShiftDirection::Right, first: "есть".to_owned(), second: "время".to_owned() }),
+        );
+        assert_eq!(
+            corrector.judge_shifted_space("Ест", "ьвремя", "ru_RU", true, false, &in_ru, &written),
+            Some(ShiftedSpaceChoice { direction: ShiftDirection::Right, first: "Есть".to_owned(), second: "время".to_owned() }),
+        );
+        assert_eq!(
+            corrector.judge_shifted_space("естьв", "ремя", "ru_RU", false, false, &in_ru, &written),
+            Some(ShiftedSpaceChoice { direction: ShiftDirection::Left, first: "есть".to_owned(), second: "время".to_owned() }),
+        );
+        assert_eq!(ShiftDirection::Right.as_str(), "shifted_space_right");
+        assert_eq!(ShiftDirection::Left.as_str(), "shifted_space_left");
+        // Guards: non-Russian, capitalized/empty/non-Russian words, inner capital, short shifted word, known/written second on Left.
+        assert!(corrector.judge_shifted_space("ест", "ьвремя", "en_US", true, false, &in_ru, &written).is_none());
+        assert!(corrector.judge_shifted_space("ест", "Ьвремя", "ru_RU", true, false, &in_ru, &written).is_none());
+        assert!(corrector.judge_shifted_space("есть", "время", "ru_RU", true, true, &in_ru, &written).is_none());
+        assert!(corrector.judge_shifted_space("", "ьвремя", "ru_RU", false, false, &in_ru, &written).is_none());
+        assert!(corrector.judge_shifted_space("ест", "", "ru_RU", false, false, &in_ru, &written).is_none());
+        assert!(corrector.judge_shifted_space("abc", "ьвремя", "ru_RU", false, false, &in_ru, &written).is_none());
+        assert!(corrector.judge_shifted_space("ест", "abc", "ru_RU", false, false, &in_ru, &written).is_none());
+        assert!(corrector.judge_shifted_space("еСт", "ьвремя", "ru_RU", false, false, &in_ru, &written).is_none());
+        assert!(corrector.judge_shifted_space("и", "время", "ru_RU", false, false, &in_ru, &written).is_none());
+        assert!(corrector.judge_shifted_space("дв", "я", "ru_RU", false, false, &in_ru, &written).is_none());
+        assert!(corrector.judge_shifted_space("естьв", "время", "ru_RU", false, false, &in_ru, &written).is_none());
+        let high_second_written = |form: &str| if form == "ремя" { 100 } else { written(form) };
+        assert!(corrector.judge_shifted_space("естьв", "ремя", "ru_RU", false, false, &in_ru, &high_second_written).is_none());
     }
 }

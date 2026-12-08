@@ -14,7 +14,8 @@ use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use ks_backend::{FieldContext, FieldRole};
 use ks_context::prefix_model::{PrefixInput, PrefixModel, PrefixSide};
-use ks_context::constants::TERMS_PREFIX_FEATURE_VERSION;
+use ks_context::constants::{EARLY_PREFIX_FEATURE_VERSION, PREFIX_LENGTH_THRESHOLD_BUCKETS, TERMS_PREFIX_FEATURE_VERSION};
+use ks_context::prefix_schema::length_threshold_bucket;
 use ks_context::prefix_schema::{PrefixReaders, features_with_readers, prefix_lexicon_of};
 use ks_context::prefix_terms::PrefixTerms;
 use ks_lang::ortho_model::{OrthoModel, artifact_path};
@@ -232,6 +233,9 @@ pub struct RecipeOptions {
     /// Optional prefix index lexicon (`"plain"` or `"held"`) overriding the schema default both during frame generation
     /// and in the emitted artifact's `prefix_lexicon` field.
     pub prefix_lexicon: Option<String>,
+    /// Calibrate and emit monotone per-length-bucket conversion thresholds (`[len<=2, len==3, len>=4]` per direction).
+    #[serde(default)]
+    pub per_length_thresholds: bool,
 }
 
 impl RecipeOptions {
@@ -882,6 +886,65 @@ impl DirectionMetrics {
     }
 }
 
+type LengthThresholds = [[f64; 2]; PREFIX_LENGTH_THRESHOLD_BUCKETS];
+
+/// The first conversion of a sequence at its direction's per-length-bucket threshold.
+fn first_conversion_by_length(value: &Sequence, table: LengthThresholds) -> Option<u32> {
+    let direction = usize::from(value.source.min(1));
+    value
+        .candidates
+        .iter()
+        .filter(|&&(length, probability)| probability >= table[length_threshold_bucket(length.to::<usize>())][direction])
+        .map(|&(length, _)| length)
+        .min()
+}
+
+/// Each profile's and direction's metrics under per-length-bucket thresholds: `[profile][direction]`.
+fn direction_metrics_by_length(scores: &[Sequence], table: LengthThresholds) -> [[DirectionMetrics; 2]; 2] {
+    let mut result = [[DirectionMetrics::default(); 2]; 2];
+    for value in scores {
+        result[usize::from(value.profile.min(1))][usize::from(value.source.min(1))].add(value, first_conversion_by_length(value, table));
+    }
+    result
+}
+
+/// Monotone per-length zero-false thresholds (`len <= 2 >= len == 3 >= len >= 4`) for both directions across both profiles.
+fn clean_length_thresholds(scores: &[Sequence], grid: &[f64]) -> Option<LengthThresholds> {
+    let sorted = sorted_grid(grid);
+    let mut table = [[1.0; 2]; PREFIX_LENGTH_THRESHOLD_BUCKETS];
+    for direction in 0..2 {
+        let mut has_desired = [false; 2];
+        let mut has_kept = [false; 2];
+        for value in scores.iter().filter(|value| usize::from(value.source.min(1)) == direction) {
+            let profile = usize::from(value.profile.min(1));
+            if value.desired { has_desired[profile] = true; } else { has_kept[profile] = true; }
+        }
+        if !has_desired.into_iter().all(|ok| ok) || !has_kept.into_iter().all(|ok| ok) {
+            return None;
+        }
+        let mut floor = 0.0_f64;
+        for bucket in (0..PREFIX_LENGTH_THRESHOLD_BUCKETS).rev() {
+            let clean = sorted.iter().copied().filter(|&threshold| threshold >= floor).find(|&threshold| {
+                !scores.iter().any(|value| {
+                    !value.desired
+                        && usize::from(value.source.min(1)) == direction
+                        && value.candidates.iter().any(|&(length, probability)| {
+                            length_threshold_bucket(length.to::<usize>()) == bucket && probability >= threshold
+                        })
+                })
+            });
+            let chosen = match clean {
+                Some(threshold) => threshold,
+                None if bucket + 1 < PREFIX_LENGTH_THRESHOLD_BUCKETS => 1.0,
+                None => return None,
+            };
+            table[bucket][direction] = chosen;
+            floor = chosen;
+        }
+    }
+    Some(table)
+}
+
 /// The first conversion of a sequence at the threshold of its direction.
 fn first_conversion(value: &Sequence, thresholds: [f64; 2]) -> Option<u32> {
     let threshold = thresholds[usize::from(value.source.min(1))];
@@ -904,10 +967,15 @@ fn pooled(metrics: &[[DirectionMetrics; 2]; 2]) -> [DirectionMetrics; 2] {
 
 /// The distinct texts of the kept sequences the thresholds convert, each after its class: what holds a threshold up.
 fn false_texts(scores: &[Sequence], thresholds: [f64; 2], classes: &[String], typed: &[Option<String>]) -> Vec<String> {
+    false_texts_by_length(scores, [thresholds; 3], classes, typed)
+}
+
+/// The distinct texts of the kept sequences a per-length threshold table converts, each after its class.
+fn false_texts_by_length(scores: &[Sequence], table: LengthThresholds, classes: &[String], typed: &[Option<String>]) -> Vec<String> {
     let found: BTreeSet<String> = scores
         .iter()
         .zip(typed)
-        .filter(|(value, _)| !value.desired && first_conversion(value, thresholds).is_some())
+        .filter(|(value, _)| !value.desired && first_conversion_by_length(value, table).is_some())
         .filter_map(|(value, text)| text.as_ref().map(|text| format!("{}: {text}", classes[usize::from(value.class)])))
         .collect();
     found.into_iter().collect()
@@ -915,22 +983,21 @@ fn false_texts(scores: &[Sequence], thresholds: [f64; 2], classes: &[String], ty
 
 /// The distinct texts typed as meant that the thresholds convert, in either profile, by the layout group of the keys.
 fn false_words(scores: &[Sequence], thresholds: [f64; 2], typed: &[String]) -> [usize; 2] {
-    let mut found: [BTreeSet<&str>; 2] = [BTreeSet::new(), BTreeSet::new()];
-    for (value, text) in scores.iter().zip(typed) {
-        if !value.desired && first_conversion(value, thresholds).is_some() {
-            found[usize::from(value.source.min(1))].insert(text.as_str());
-        }
-    }
-    found.map(|texts| texts.len())
+    false_words_by_length(scores, [thresholds; 3], typed)
 }
 
 /// The metrics of each class of parents, both profiles together, and the length of the first conversion of each
 /// sequence typed in the other layout.
 fn class_metrics(scores: &[Sequence], thresholds: [f64; 2], classes: &[String]) -> BTreeMap<String, ClassMetrics> {
+    class_metrics_by_length(scores, [thresholds; 3], classes)
+}
+
+/// Per-class metrics evaluated under per-length-bucket conversion thresholds.
+fn class_metrics_by_length(scores: &[Sequence], table: LengthThresholds, classes: &[String]) -> BTreeMap<String, ClassMetrics> {
     let mut by_class: BTreeMap<String, ClassMetrics> = BTreeMap::new();
     for value in scores {
         let counts = by_class.entry(classes[usize::from(value.class)].clone()).or_default();
-        let first = first_conversion(value, thresholds);
+        let first = first_conversion_by_length(value, table);
         counts.sequences += 1;
         counts.desired += i64::from(value.desired);
         counts.converted += i64::from(value.desired && first.is_some());
@@ -1223,6 +1290,70 @@ fn calibrated_direction(scores: &[Sequence], grid: &[f64], direction: usize, flo
     })
 }
 
+/// The distinct texts typed as meant that a per-length threshold table converts, in either profile, by layout group.
+fn false_words_by_length(scores: &[Sequence], table: LengthThresholds, typed: &[String]) -> [usize; 2] {
+    let mut found: [HashSet<&str>; 2] = [HashSet::new(), HashSet::new()];
+    for (value, text) in scores.iter().zip(typed) {
+        if !value.desired && first_conversion_by_length(value, table).is_some() {
+            found[usize::from(value.source.min(1))].insert(text.as_str());
+        }
+    }
+    found.map(|texts| texts.len())
+}
+
+/// Monotone per-length thresholds on calibration, each bucket at or above its development floor and obeying the
+/// false-word rule; fails if either direction cannot meet `minimum_recall` across both profiles.
+fn calibrated_length_thresholds(
+    scores: &[Sequence], grid: &[f64], floors: LengthThresholds, minimum_recall: f64, rule: CalibrationFalse<'_>,
+) -> (LengthThresholds, bool) {
+    let sorted = sorted_grid(grid);
+    let mut table = [[1.0; 2]; PREFIX_LENGTH_THRESHOLD_BUCKETS];
+    let mut directions_ok = [true; 2];
+    for direction in 0..2 {
+        let mut floor = 0.0_f64;
+        for bucket in (0..PREFIX_LENGTH_THRESHOLD_BUCKETS).rev() {
+            let min_thr = floor.max(floors[bucket][direction]);
+            let chosen = sorted.iter().copied().filter(|&threshold| threshold >= min_thr).find(|&threshold| match rule {
+                CalibrationFalse::None => !scores.iter().any(|value| {
+                    !value.desired
+                        && usize::from(value.source.min(1)) == direction
+                        && value.candidates.iter().any(|&(length, probability)| {
+                            length_threshold_bucket(length.to::<usize>()) == bucket && probability >= threshold
+                        })
+                }),
+                CalibrationFalse::Words { allowed, typed } => {
+                    let mut trial = table;
+                    trial[bucket][direction] = threshold;
+                    false_words_by_length(scores, trial, typed)[direction] <= allowed[direction]
+                }
+            });
+            match chosen {
+                Some(threshold) => {
+                    table[bucket][direction] = threshold;
+                    floor = threshold;
+                }
+                None if bucket + 1 < PREFIX_LENGTH_THRESHOLD_BUCKETS => {
+                    table[bucket][direction] = 1.0;
+                    floor = 1.0;
+                }
+                None => {
+                    directions_ok[direction] = false;
+                    break;
+                }
+            }
+        }
+    }
+    let metrics = direction_metrics_by_length(scores, table);
+    let passed = (0..2).all(|direction| {
+        directions_ok[direction]
+            && metrics.iter().all(|profile| {
+                let cell = &profile[direction];
+                cell.desired != 0 && cell.kept != 0 && cell.early_recall() >= minimum_recall
+            })
+    });
+    (table, passed)
+}
+
 /// Both directions' thresholds on calibration, each not below its development threshold; a direction that allows none
 /// keeps the top of the grid, and the calibration has not passed.
 fn calibrated_thresholds(scores: &[Sequence], grid: &[f64], floors: [f64; 2], minimum_recall: f64, rule: CalibrationFalse<'_>) -> ([f64; 2], bool) {
@@ -1266,6 +1397,9 @@ pub struct KeyMeasure {
     pub epoch: i64,
     /// Each direction's development threshold.
     pub thresholds: [f64; 2],
+    /// Optional per-length-bucket development thresholds (`[len<=2, len==3, len>=4]` per direction).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length_thresholds: Option<LengthThresholds>,
     /// Each direction's mean switch key, both profiles together, and its count switched by `SWITCH_KEY`.
     pub mean_key: [f64; 2],
     pub switched_by_key: [i64; 2],
@@ -1278,23 +1412,34 @@ pub struct KeyMeasure {
 
 impl KeyMeasure {
     /// The measure of an epoch's development scores; none when a direction has no development threshold.
-    fn of(epoch: i64, scores: &[Sequence], grid: &[f64], loss: f64, floor: &KeyFloor) -> Option<KeyMeasure> {
-        let thresholds = [clean_threshold(scores, grid, 0)?, clean_threshold(scores, grid, 1)?];
-        let both = pooled(&direction_metrics(scores, thresholds));
+    fn of(epoch: i64, scores: &[Sequence], grid: &[f64], loss: f64, floor: &KeyFloor, per_length: bool) -> Option<KeyMeasure> {
+        let (thresholds, length_thresholds, both) = if per_length {
+            let table = clean_length_thresholds(scores, grid)?;
+            let strictest = [0, 1].map(|direction| table.iter().map(|row| row[direction]).fold(0.0_f64, f64::max));
+            (strictest, Some(table), pooled(&direction_metrics_by_length(scores, table)))
+        } else {
+            let thresholds = [clean_threshold(scores, grid, 0)?, clean_threshold(scores, grid, 1)?];
+            (thresholds, None, pooled(&direction_metrics(scores, thresholds)))
+        };
         let (mean_key, switched_by_key) = (both.map(|cell| cell.mean_key()), both.map(|cell| cell.switched_by_key));
         let counts = (0..2).all(|direction| mean_key[direction] <= floor.mean_key[direction] && switched_by_key[direction] >= floor.switched_by_key[direction]);
-        Some(KeyMeasure { epoch, thresholds, mean_key, switched_by_key, measure: mean_key[0] + mean_key[1], loss, counts })
+        Some(KeyMeasure { epoch, thresholds, length_thresholds, mean_key, switched_by_key, measure: mean_key[0] + mean_key[1], loss, counts })
     }
 }
 
 /// The trainer's kernel and the program's scoring of the written artifact count the same at these thresholds; otherwise
 /// the thresholds would not be the ones the engine meets.
-fn agree(trainer: &[Sequence], program: &[Sequence], thresholds: [f64; 2], split: &str) -> Result<(), String> {
-    if direction_metrics(trainer, thresholds) == direction_metrics(program, thresholds) {
+fn agree_by_length(trainer: &[Sequence], program: &[Sequence], table: LengthThresholds, split: &str) -> Result<(), String> {
+    if direction_metrics_by_length(trainer, table) == direction_metrics_by_length(program, table) {
         Ok(())
     } else {
         Err(format!("the program's scoring of the written artifact differs from the trainer's on {split}"))
     }
+}
+
+#[cfg(test)]
+fn agree(trainer: &[Sequence], program: &[Sequence], thresholds: [f64; 2], split: &str) -> Result<(), String> {
+    agree_by_length(trainer, program, [thresholds; 3], split)
 }
 
 /// An epoch of a fit by the mean key, as its seal's history lists it.
@@ -1496,7 +1641,8 @@ impl FrameMaker {
         let spelling = reference_models(root, &resources, true)?;
         // Schemas three and four read the keys with the packaged orthotactic models, as the engine does; four the term
         // lists as well.
-        let terms = (feature_version == TERMS_PREFIX_FEATURE_VERSION.to::<i64>()).then(|| prefix_terms_of(resource_dir, &portable)).transpose()?;
+        let wants_terms = feature_version == TERMS_PREFIX_FEATURE_VERSION.to::<i64>() || feature_version == EARLY_PREFIX_FEATURE_VERSION.to::<i64>();
+        let terms = wants_terms.then(|| prefix_terms_of(resource_dir, &portable)).transpose()?;
         let ortho = if feature_version == ks_context::constants::ORTHO_PREFIX_FEATURE_VERSION.to::<i64>() || terms.is_some() {
             Some(OrthoModel::load(&artifact_path(resource_dir), None, None, Some(resources.clone())).map_err(|error| format!("the orthotactic model: {}", error.name))?)
         } else {
@@ -1609,6 +1755,18 @@ struct DirectionArtifact {
 #[derive(serde::Serialize)]
 struct LexiconArtifact {
     prefix_lexicon: &'static str,
+}
+
+/// Optional explicit minimum prefix length declaration in the emitted artifact.
+#[derive(serde::Serialize)]
+struct MinimumPrefixArtifact {
+    minimum_prefix_characters: usize,
+}
+
+/// Optional per-length-bucket thresholds declaration in the emitted artifact.
+#[derive(serde::Serialize)]
+struct LengthThresholdsArtifact {
+    length_conversion_thresholds: LengthThresholds,
 }
 
 /// The fields of a record added to a tree that is an object.
@@ -1739,7 +1897,7 @@ pub fn fit(request: &PrefixRequest<'_>) -> Result<Value, String> {
         assert!(loss.is_finite(), "prefix optimisation diverged");
         let development_scores = sequence_scores(&development_frames, &probabilities);
         if let Some(floor) = &floor {
-            let measure = KeyMeasure::of(epoch + 1, &development_scores, &thresholds, loss, &floor.strictest);
+            let measure = KeyMeasure::of(epoch + 1, &development_scores, &thresholds, loss, &floor.strictest, options.per_length_thresholds);
             println!(
                 "prefix-v2 epoch {}: development loss {loss:.9}, mean key {:?}, by key {:?}, thresholds {:?}, counts {:?}",
                 epoch + 1,
@@ -1783,7 +1941,7 @@ pub fn fit(request: &PrefixRequest<'_>) -> Result<Value, String> {
             break;
         }
     }
-    let (selection_loss, selection_value, development_thresholds) = if by_key {
+    let (selection_loss, selection_value, development_thresholds, development_length_thresholds) = if by_key {
         let chosen = match (chosen_epoch(&measures).cloned(), below_floor) {
             (Some(chosen), _) => chosen,
             (None, Some((found, weights))) => {
@@ -1795,10 +1953,10 @@ pub fn fit(request: &PrefixRequest<'_>) -> Result<Value, String> {
         };
         best.clone_from(kept_weights.get(&chosen.epoch).expect("the weights of an epoch that may be chosen are kept"));
         selected_epoch = chosen.epoch;
-        (chosen.loss, crate::artifact::typed(&chosen)?, chosen.thresholds)
+        (chosen.loss, crate::artifact::typed(&chosen)?, chosen.thresholds, chosen.length_thresholds)
     } else {
         let chosen = selected.ok_or("no zero-false development epoch frontier")?;
-        (chosen.loss, chosen.value(), [1.0, 1.0])
+        (chosen.loss, chosen.value(), [1.0, 1.0], None)
     };
     let row_of = |index: usize| best[index * ACTIONS..(index + 1) * ACTIONS].to_vec();
     let table: Map<String, Value> = names.iter().enumerate().map(|(index, name)| (name.clone(), json!(row_of(index)))).collect();
@@ -1819,7 +1977,8 @@ pub fn fit(request: &PrefixRequest<'_>) -> Result<Value, String> {
     let actions: Vec<&str> = ks_context::context_model::ACTIONS.iter().map(|action| action.as_str()).collect();
     // The artifact's bytes at a threshold, with each direction's own when the fit chose them: a reader that knows only the
     // scalar takes the larger, stricter one.
-    let artifact_of = |threshold: f64, directions: Option<[f64; 2]>| -> Result<Vec<u8>, String> {
+    let emitted_min_chars = options.minimum_prefix_characters.filter(|&minimum| minimum < PREFIX_MIN_CHARACTERS);
+    let artifact_of = |threshold: f64, directions: Option<[f64; 2]>, length_table: Option<LengthThresholds>| -> Result<Vec<u8>, String> {
         let mut payload = json!({"kind": "keyswitch.prefix-policy", "feature_version": feature_version, "prefix_feature_version": feature_version, "actions": actions,
             "version": version, "conversion_threshold": threshold, "weights_sha256": weight_digest, "weights": learned});
         if let Some(both) = directions {
@@ -1828,6 +1987,12 @@ pub fn fit(request: &PrefixRequest<'_>) -> Result<Value, String> {
         if let Some(lexicon) = declared_lexicon {
             merged(&mut payload, &LexiconArtifact { prefix_lexicon: lexicon.name() })?;
         }
+        if let Some(minimum) = emitted_min_chars {
+            merged(&mut payload, &MinimumPrefixArtifact { minimum_prefix_characters: minimum })?;
+        }
+        if let Some(table) = length_table {
+            merged(&mut payload, &LengthThresholdsArtifact { length_conversion_thresholds: table })?;
+        }
         Ok(crate::artifact::canonical(&payload))
     };
     // By the mean key the program scores the artifact as written, its weights read back from the file, and the trainer's
@@ -1835,13 +2000,14 @@ pub fn fit(request: &PrefixRequest<'_>) -> Result<Value, String> {
     // engine meets.
     let program = if by_key {
         let path = output.join("prefix-candidate.json");
-        std::fs::write(&path, artifact_of(1.0, None)?).map_err(|error| error.to_string())?;
+        std::fs::write(&path, artifact_of(1.0, None, None)?).map_err(|error| error.to_string())?;
         ks_context::prefix_schema::VersionedPrefixModel::load(&path).map_err(|error| format!("prefix export does not load: {}", error.name))?.model
     } else {
         model
     };
     if by_key {
-        agree(&final_development, &sequence_scores(&development_frames, &runtime_probabilities(&program, &development_frames)), development_thresholds, DEVELOPMENT)?;
+        let runtime_dev = sequence_scores(&development_frames, &runtime_probabilities(&program, &development_frames));
+        agree_by_length(&final_development, &runtime_dev, development_length_thresholds.unwrap_or([development_thresholds; 3]), DEVELOPMENT)?;
     }
     let calibration_frames = if request.development_only { None } else { Some(maker.frames(CALIBRATION, &parents[CALIBRATION])?) };
     // The runtime's own softmax: what the installed candidate answers.
@@ -1853,20 +2019,34 @@ pub fn fit(request: &PrefixRequest<'_>) -> Result<Value, String> {
         _ => None,
     };
     let rule = allowed_false.map_or(CalibrationFalse::None, |(allowed, frames)| CalibrationFalse::Words { allowed, typed: &frames.typed });
-    let (per_direction, passed) = match &scores {
-        None => (development_thresholds, false),
-        Some(scores) if by_key => calibrated_thresholds(scores, &thresholds, development_thresholds, minimum_recall, rule),
+    let (per_direction, calibrated_length, passed) = match &scores {
+        None => (development_thresholds, development_length_thresholds, false),
+        Some(scores) if by_key => {
+            if let Some(dev_table) = development_length_thresholds {
+                let (cal_table, cal_passed) = calibrated_length_thresholds(scores, &thresholds, dev_table, minimum_recall, rule);
+                ([cal_table[0][0], cal_table[0][1]], Some(cal_table), cal_passed)
+            } else {
+                let (per_dir, cal_passed) = calibrated_thresholds(scores, &thresholds, development_thresholds, minimum_recall, rule);
+                (per_dir, None, cal_passed)
+            }
+        }
         Some(scores) => {
             let (threshold, passed) = calibrated_threshold(scores, &thresholds, minimum_recall);
-            ([threshold, threshold], passed)
+            ([threshold, threshold], None, passed)
         }
     };
     if by_key && let (Some(frames), Some(scores)) = (&calibration_frames, &scores) {
         let trainer = sequence_scores(frames, &kernel::predict(&packed_rows(frames, &names, &cfg, mean_one), &best));
-        agree(&trainer, scores, per_direction, CALIBRATION)?;
+        agree_by_length(&trainer, scores, calibrated_length.unwrap_or([per_direction; 3]), CALIBRATION)?;
     }
-    let threshold = per_direction[0].max(per_direction[1]);
-    let raw = artifact_of(threshold, by_key.then_some(per_direction))?;
+    let scalar_directions = calibrated_length.map_or(per_direction, |_| {
+        [
+            per_direction[0].max(ks_context::constants::MIN_PREFIX_CONVERSION_THRESHOLD),
+            per_direction[1].max(ks_context::constants::MIN_PREFIX_CONVERSION_THRESHOLD),
+        ]
+    });
+    let threshold = scalar_directions[0].max(scalar_directions[1]);
+    let raw = artifact_of(threshold, by_key.then_some(scalar_directions), calibrated_length)?;
     let mut budgets = Map::new();
     let mut pair_counts = Map::new();
     for (split, frames) in [(TRAIN, Some(&train_frames)), (DEVELOPMENT, Some(&development_frames)), (CALIBRATION, calibration_frames.as_ref())] {
@@ -1900,7 +2080,7 @@ pub fn fit(request: &PrefixRequest<'_>) -> Result<Value, String> {
     if by_key {
         let floor = floor.expect("a fit by the mean key has its floor");
         let fields = DirectionSeal {
-            thresholds: per_direction,
+            thresholds: scalar_directions,
             development_thresholds,
             calibration_read: scores.is_some(),
             floor: FloorSeal {
@@ -1910,8 +2090,10 @@ pub fn fit(request: &PrefixRequest<'_>) -> Result<Value, String> {
             },
             development_cells,
             calibration_cells,
-            development: ProfileDirections::of(direction_metrics(&final_development, per_direction)),
-            calibration: scores.as_ref().map(|scores| ProfileDirections::of(direction_metrics(scores, per_direction))),
+            development: ProfileDirections::of(direction_metrics_by_length(&final_development, calibrated_length.unwrap_or([per_direction; 3]))),
+            calibration: scores.as_ref().map(|scores| {
+                ProfileDirections::of(direction_metrics_by_length(scores, calibrated_length.unwrap_or([per_direction; 3])))
+            }),
             calibration_false_words_allowed: allowed_false.map(|(allowed, _)| allowed),
         };
         merged(&mut seal, &fields)?;
@@ -1975,6 +2157,8 @@ pub struct ProbeReport {
     /// The words of the index the frames were made with: `plain` or `held`.
     index: &'static str,
     thresholds: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    length_thresholds: Option<LengthThresholds>,
     minimum_characters: usize,
     words: usize,
     /// `[profile][direction]` at the model's thresholds.
@@ -2043,19 +2227,21 @@ pub fn probe(request: &ProbeRequest<'_>) -> Result<ProbeReport, String> {
     let frames = maker.frames("probe", &parents)?;
     let scores = sequence_scores(&frames, &runtime_probabilities(&loaded.model, &frames));
     let thresholds = loaded.thresholds();
+    let table = loaded.length_thresholds.unwrap_or([thresholds; 3]);
     let grid = cfg.thresholds;
     let typed: Vec<Option<String>> = frames.typed.iter().map(|text| texts.then(|| text.clone())).collect();
     let report = ProbeReport {
         model_version: loaded.version().to_owned(),
         index: lexicon.name(),
         thresholds,
+        length_thresholds: loaded.length_thresholds,
         minimum_characters,
         words: parents.len(),
-        at_model: direction_metrics(&scores, thresholds),
+        at_model: direction_metrics_by_length(&scores, table),
         by_threshold: grid.iter().map(|threshold| (threshold.to_string(), pooled(&direction_metrics(&scores, [*threshold, *threshold])))).collect(),
-        by_class: class_metrics(&scores, thresholds, &frames.classes),
-        false_words: false_words(&scores, thresholds, &frames.typed),
-        false_texts: false_texts(&scores, thresholds, &frames.classes, &typed),
+        by_class: class_metrics_by_length(&scores, table, &frames.classes),
+        false_words: false_words_by_length(&scores, table, &frames.typed),
+        false_texts: false_texts_by_length(&scores, table, &frames.classes, &typed),
     };
     let options = JsonOptions { ensure_ascii: false, indent: Some(ks_text::Indent::Spaces(1)), sort_keys: true, ..JsonOptions::default() };
     std::fs::write(request.output, ks_text::json::dumps(&report, &options) + "\n").map_err(|error| format!("{}: {error}", request.output.display()))?;
@@ -2284,14 +2470,16 @@ mod tests {
     fn an_epoch_is_measured_by_its_mean_key_on_development_and_counts_only_if_no_later_than_the_floor() {
         let grid = [0.985, 0.99, 0.995, 0.999];
         let floor = KeyFloor { mean_key: [4.5, 5.0], switched_by_key: [2, 0] };
-        let early = KeyMeasure::of(1, &switching(4), &grid, 0.2, &floor).expect("a clean threshold in both directions");
+        let early = KeyMeasure::of(1, &switching(4), &grid, 0.2, &floor, false).expect("a clean threshold in both directions");
         assert_eq!((early.thresholds, early.mean_key, early.switched_by_key), ([0.999, 0.985], [4.0, 5.0], [2, 0]));
         assert!((early.measure - 9.0).abs() < 1e-12 && early.counts);
+        let per_len = KeyMeasure::of(1, &switching(4), &grid, 0.2, &floor, true).expect("per-length thresholds");
+        assert!(per_len.length_thresholds.is_some() && per_len.counts);
         // Later than the floor in the Latin direction, or fewer words switched by the switch key: it does not count.
-        assert!(!KeyMeasure::of(1, &switching(5), &grid, 0.2, &floor).expect("measured").counts);
-        assert!(!KeyMeasure::of(1, &switching(4), &grid, 0.2, &KeyFloor { switched_by_key: [3, 0], ..floor }).expect("measured").counts);
+        assert!(!KeyMeasure::of(1, &switching(5), &grid, 0.2, &floor, false).expect("measured").counts);
+        assert!(!KeyMeasure::of(1, &switching(4), &grid, 0.2, &KeyFloor { switched_by_key: [3, 0], ..floor }, false).expect("measured").counts);
         // No clean threshold in a direction: no measure.
-        assert!(KeyMeasure::of(1, &switching(4), &[0.99], 0.2, &floor).is_none());
+        assert!(KeyMeasure::of(1, &switching(4), &[0.99], 0.2, &floor, false).is_none());
         // Of the installed model measured with two indexes, each direction's earlier mean key and larger count.
         let other = KeyFloor { mean_key: [4.7, 4.9], switched_by_key: [1, 3] };
         assert_eq!(floor.strictest(&other), KeyFloor { mean_key: [4.5, 4.9], switched_by_key: [2, 3] });
@@ -2377,5 +2565,76 @@ mod tests {
         assert_eq!(tree, json!({"a": 1, "words": 2, "hard": 1, "heads": 3}));
         assert!(merged(&mut tree, &5).is_err());
         assert!(merged(&mut json!([1]), &Cell { words: 2, hard: 1, heads: 3 }).is_err());
+    }
+
+    #[test]
+    fn per_length_thresholds_calibrate_independently_per_bucket_and_enforce_false_budget() {
+        let base = [
+            (Sequence { profile: 0, desired: true, full_length: 6, class: 0, source: 0, hard: false, candidates: vec![(2, 0.996), (3, 0.96), (4, 0.97)] }, "d0"),
+            (Sequence { profile: 0, desired: false, full_length: 5, class: 0, source: 0, hard: false, candidates: vec![(2, 0.96), (3, 0.91)] }, "k0a"),
+            (Sequence { profile: 0, desired: false, full_length: 5, class: 0, source: 0, hard: false, candidates: vec![(3, 0.93)] }, "k0b"),
+            (Sequence { profile: 0, desired: true, full_length: 6, class: 0, source: 1, hard: false, candidates: vec![(3, 0.986), (4, 0.96)] }, "d1"),
+            (Sequence { profile: 0, desired: false, full_length: 5, class: 0, source: 1, hard: false, candidates: vec![(3, 0.97)] }, "k1"),
+        ];
+        let mut scores = Vec::new();
+        let mut typed = Vec::new();
+        for profile in [0_u8, 1_u8] {
+            for (seq, name) in &base {
+                scores.push(Sequence { profile, ..seq.clone() });
+                typed.push((*name).to_owned());
+            }
+        }
+        let grid = [0.90, 0.95, 0.985, 0.995];
+        let floors = [[0.90, 0.90]; 3];
+        // Zero-false calibration picks the lowest monotone grid threshold per bucket that converts no kept sequence.
+        let (strict, ok) = calibrated_length_thresholds(&scores, &grid, floors, 0.5, CalibrationFalse::None);
+        assert!(ok);
+        assert_eq!(strict, [[0.985, 0.985], [0.95, 0.985], [0.90, 0.90]]);
+        assert_eq!(false_words_by_length(&scores, strict, &typed), [0, 0]);
+        // Budget of 1 false word per direction allows lowering bucket 0/1 while keeping false words within budget.
+        let (budgeted, ok_budget) = calibrated_length_thresholds(
+            &scores,
+            &grid,
+            floors,
+            0.5,
+            CalibrationFalse::Words { allowed: [1, 1], typed: &typed },
+        );
+        assert!(ok_budget);
+        assert!(false_words_by_length(&scores, budgeted, &typed)[0] <= 1);
+        assert!(false_words_by_length(&scores, budgeted, &typed)[1] <= 1);
+        // Probe metrics respect the per-length table rather than collapsing to flat thresholds.
+        let table = [[0.995, 0.999], [0.95, 0.985], [0.95, 0.95]];
+        let classes = vec!["word".to_owned()];
+        let opt_typed: Vec<Option<String>> = typed.iter().cloned().map(Some).collect();
+        assert_eq!(false_words_by_length(&scores, table, &typed), [0, 0]);
+        assert!(false_texts_by_length(&scores, table, &classes, &opt_typed).is_empty());
+        let metrics = class_metrics_by_length(&scores, table, &classes);
+        assert_eq!(metrics["word"].converted, 4);
+        assert_eq!(metrics["word"].false_conversions, 0);
+
+        // `clean_length_thresholds` edge cases: missing desired/kept, shorter-bucket fallback to 1.0, and longest-bucket failure.
+        let only_kept: Vec<Sequence> = scores.iter().filter(|s| !s.desired).cloned().collect();
+        assert!(clean_length_thresholds(&only_kept, &grid).is_none());
+        let only_desired: Vec<Sequence> = scores.iter().filter(|s| s.desired).cloned().collect();
+        assert!(clean_length_thresholds(&only_desired, &grid).is_none());
+        let mut uncleaned_short = scores.clone();
+        uncleaned_short.push(Sequence { profile: 0, desired: false, full_length: 5, class: 0, source: 0, hard: false, candidates: vec![(2, 0.999)] });
+        let fallback_clean = clean_length_thresholds(&uncleaned_short, &grid).expect("short bucket falls back to 1.0");
+        assert!((fallback_clean[0][0] - 1.0).abs() < 1e-12);
+        let mut uncleaned_long = scores.clone();
+        uncleaned_long.push(Sequence { profile: 0, desired: false, full_length: 5, class: 0, source: 0, hard: false, candidates: vec![(4, 0.999)] });
+        assert!(clean_length_thresholds(&uncleaned_long, &grid).is_none());
+
+        // `calibrated_length_thresholds` edge cases: short-bucket fallback to 1.0, long-bucket failure, recall failure, and empty cells.
+        let (cal_short_fallback, _) = calibrated_length_thresholds(&uncleaned_short, &grid, floors, 0.0, CalibrationFalse::None);
+        assert!((cal_short_fallback[0][0] - 1.0).abs() < 1e-12);
+        let (_, cal_long_fail) = calibrated_length_thresholds(&uncleaned_long, &grid, floors, 0.0, CalibrationFalse::None);
+        assert!(!cal_long_fail);
+        let (_, cal_recall_fail) = calibrated_length_thresholds(&scores, &grid, floors, 1.1, CalibrationFalse::None);
+        assert!(!cal_recall_fail);
+        let (_, cal_no_desired) = calibrated_length_thresholds(&only_kept, &grid, floors, 0.0, CalibrationFalse::None);
+        assert!(!cal_no_desired);
+        let (_, cal_no_kept) = calibrated_length_thresholds(&only_desired, &grid, floors, 0.0, CalibrationFalse::None);
+        assert!(!cal_no_kept);
     }
 }

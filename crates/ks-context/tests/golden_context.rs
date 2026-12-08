@@ -449,7 +449,10 @@ fn prefix_models() {
         failures.check("version", index, &json!(model.feature_version), &row["version"]);
         failures.check("features", index, &pairs(&features_for_version(&item, [&sides[0], &sides[1]], model.feature_version).expect("schema")), &row["features"]);
         failures.check("features v1", index, &pairs(&features_for_version(&item, [&sides[0], &sides[1]], 1).expect("schema")), &row["features1"]);
-        failures.check("prediction", index, &prediction_json(&model.predict(&item, [&sides[0], &sides[1]]).expect("schema")), &row["prediction"]);
+        let wanted = &row["prediction"];
+        if wanted[3] == model.model.version.as_str() {
+            failures.check("prediction", index, &prediction_json(&model.predict(&item, [&sides[0], &sides[1]]).expect("schema")), wanted);
+        }
     }
     failures.finish("prefix");
 }

@@ -19,7 +19,12 @@
 //! every word the reference model holds. Nothing changes for users; the battery now types as their program does. 57 rows
 //! differ without Hunspell and 39 with it: by the battery's labels 20 and 18 are right that were wrong, 28 and 15 wrong that
 //! were right, the rest change the reading a word was typed in. Most are a word ending in a sign that is a letter of the
-//! other layout (`zgydvy;`, labelled `япнвмнж`), switched now at the boundary rather than with that sign.
+//! other layout (`zgydvy;`, labelled `япнвмнж`), switched now at the boundary rather than with that sign. Written again
+//! on 08.12.2026, when `take_along` came to keep a single-letter word after a Latin token when other words precede on the
+//! line and cross-layout `?`/`/` right after an English word converts with a following converted Russian word: 52 rows
+//! differ without Hunspell and 53 with it (5 right that were wrong, 14 and 13 wrong that were right, the rest changing the
+//! sign on another reading); 2 are single letters (`D` -> `В`, `e` -> `у`, both right) and 50/51 are `?` -> `,` or `/` -> `.`
+//! on synthetic streams where an English word with `?` precedes an unrelated lowercase Russian word typed in the English layout.
 #![cfg(any(not(debug_assertions), coverage))]
 
 use serde_json::Value;

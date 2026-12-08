@@ -247,12 +247,11 @@ fn tail_curricula(inputs: &FitInputs) -> Result<Curriculum, String> {
     };
     add("kept_neighbour_curriculum", curricula::kept_neighbour_curriculum(tools, rows, &inputs.options["kept_neighbour_curriculum"], portable));
     add("counted_token_curriculum", curricula::counted_token_curriculum(tools, rows, &inputs.options["counted_token_curriculum"]));
-    add("letter_curriculum", curriculum_or_absent(inputs.recipe_part("letter_curriculum"), |options| curricula::letter_curriculum(tools, rows, options)));
     add("abbreviation_curriculum", curriculum_or_absent(inputs.recipe_part("abbreviation_curriculum"), |options| curricula::abbreviation_curriculum(tools, TRAIN, rows, options)));
     add("latin_abbreviation_curriculum", curriculum_or_absent(inputs.recipe_part("latin_abbreviation_curriculum"), |options| curricula::latin_abbreviation_curriculum(tools, TRAIN, rows, options)));
     add("unknown_token_curriculum", curriculum_or_absent(inputs.recipe_part("unknown_token_curriculum"), |options| curricula::unknown_token_curriculum(tools, TRAIN, rows, options)));
     for (key, label) in [
-        ("joined_token_curriculum", "joined"), ("term_curriculum", "term"), ("brief_curriculum", "brief"), ("first_curriculum", "first"), ("variable_curriculum", "variable"),
+        ("letter_curriculum", "letter"), ("joined_token_curriculum", "joined"), ("term_curriculum", "term"), ("brief_curriculum", "brief"), ("first_curriculum", "first"), ("variable_curriculum", "variable"),
         ("dotted_curriculum", "dotted"), ("alnum_curriculum", "alnum"), ("hypothesis_curriculum", "hypothesis"), ("short_curriculum", "short"), ("slip_curriculum", "slip"),
         ("sign_curriculum", "sign"), ("resume_curriculum", "resume"), ("cyrletter_curriculum", "cyrletter"), ("dash_curriculum", "dash"), ("digitdot_curriculum", "digitdot"),
         ("quote_curriculum", "quote"), ("upper_curriculum", "upper"), ("common_curriculum", "common"), ("feel_curriculum", "feel"),
@@ -303,9 +302,6 @@ fn frame_chain(inputs: &FitInputs, labelling: Option<&ContextModel>, profile: &s
     }
     if split == DEVELOPMENT {
         // The heads' epoch is chosen on the same curricula drawn from DEVELOPMENT's own rows.
-        let (mut new, report) = curriculum_or_absent(inputs.recipe_part("letter_curriculum"), |part| curricula::letter_curriculum(tools, source_rows, part));
-        result.append(&mut new);
-        reports.insert("letter".to_owned(), report);
         let (mut new, report) = curriculum_or_absent(inputs.recipe_part("abbreviation_curriculum"), |part| curricula::abbreviation_curriculum(tools, split, source_rows, part));
         result.append(&mut new);
         reports.insert("abbreviation".to_owned(), report);
